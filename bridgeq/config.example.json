@@ -1,0 +1,8 @@
+{
+  "vault": "~/path/to/obsidian-vault",
+  "limits": {"max_queued_per_agent": 500, "max_depth": 2, "max_children": 8},
+  "agents": {
+    "claude": {"cmd": ["claude", "-p"], "stdin": "prompt", "cwd": "~/bridge/outbox", "concurrency": 2, "per_minute": 6},
+    "hermes": {"cmd": ["/path/to/your/hermes-runner"], "stdin": "prompt", "concurrency": 1, "per_minute": 4, "cooldown_s": 120}
+  }
+}
