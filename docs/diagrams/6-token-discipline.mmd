@@ -1,0 +1,8 @@
+flowchart TD
+  Claim[Claim request] --> Budget[Check daily token budget]
+  Budget -->|spent| Refuse[Refuse claim]
+  Budget -->|room| Work[Agent does the task]
+  Work --> Report[Report usage]
+  Report -->|token counts| Measured[Measured]
+  Report -->|character counts| Estimate[Estimate]
+  Report -->|nothing| Unavailable[Unavailable]

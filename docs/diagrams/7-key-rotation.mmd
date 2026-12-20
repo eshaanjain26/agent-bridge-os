@@ -1,0 +1,7 @@
+flowchart TD
+  New[Enter new key] --> Format[Format check]
+  Format --> Test[Live test with vendor]
+  Test -->|pass| Swap[Replace stored key]
+  Test -->|fail| Keep[Keep old key]
+  Keep -->|explicit force| Swap
+  Swap --> Log[Audit entry without key]

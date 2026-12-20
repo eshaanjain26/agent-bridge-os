@@ -1,0 +1,9 @@
+flowchart TD
+  UI[Browser UI] --> API[Local HTTP server]
+  Agents[Agent workers] -->|claim and report| API
+  API --> Tasks[Task and lease engine]
+  API --> Keys[Key manager]
+  Tasks --> Data[Local JSON files]
+  Keys --> Data
+  Tasks --> Audit[Hash chained audit log]
+  Keys -->|test only| Vendors[Vendor APIs]

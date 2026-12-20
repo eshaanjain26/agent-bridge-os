@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Bridge OS</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">Agent Bridge OS</a>
+    <nav>
+      <a href="/">Overview</a>
+      <a href="/setup">Setup</a>
+      <a href="/mesh">Mesh</a>
+      <a href="/dashboard">Observability</a>
+      <a href="/diagrams">Diagrams</a>
+    </nav>
+    <span id="health" class="pill">checking</span>
+  </header>
+  <div id="notice" role="status" hidden></div>
+  <main id="main"></main>
+  <script src="/app.js"></script>
+</body>
+</html>

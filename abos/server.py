@@ -1,0 +1,312 @@
+"""HTTP server. Binds to loopback only."""
+import json
+import os
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import providers, validate, views
+from .store import ROOT, Store
+from .tasks import TaskError, Tasks
+
+STATIC = os.path.join(ROOT, "static")
+DIAGRAMS = os.path.join(ROOT, "docs", "diagrams")
+PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams")
+# Static files are an explicit allow list, so a request path is never turned into a file path.
+FILES = {"/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
+FILES.update({"/js/%s.js" % name: ("js/%s.js" % name, "text/javascript")
+              for name in ("app", "core", "charts", "overview", "setup", "mesh",
+                           "dashboard", "diagrams")})
+MAX_BODY = 64 * 1024
+SECURITY_HEADERS = (
+    ("Cache-Control", "no-store"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    ("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; "
+                                "form-action 'self'; frame-ancestors 'none'"),
+)
+
+
+class ApiError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def _agent(agent_id):
+    if not validate.is_agent(agent_id):
+        raise ApiError(404, "Unknown agent.")
+    return agent_id
+
+
+def update_agent(store, agent_id, body):
+    with store.lock:
+        config = store.config()
+        cfg = config["agents"][_agent(agent_id)]
+        if "enabled" in body:
+            if not isinstance(body["enabled"], bool):
+                raise ApiError(400, "enabled must be true or false.")
+            cfg["enabled"] = body["enabled"]
+        if "model" in body:
+            cfg["model"] = str(body["model"])[:validate.MAX_MODEL]
+        if "fallbacks" in body:
+            problem = validate.chain_problem(body["fallbacks"], agent_id)
+            if problem:
+                raise ApiError(400, problem)
+            cfg["fallbacks"] = body["fallbacks"]
+        if "limits" in body:
+            if not isinstance(body["limits"], dict):
+                raise ApiError(400, "limits must be an object.")
+            for name, value in body["limits"].items():
+                problem = validate.limit_problem(name, value)
+                if problem:
+                    raise ApiError(400, problem)
+                cfg["limits"][name] = value
+        store.save_config(config)
+        store.audit("agent.updated", agent=agent_id, fields=sorted(body))
+        return cfg
+
+
+def key_action(store, agent_id, action, body):
+    """set, rotate, validate, delete. The network check runs outside the store lock."""
+    _agent(agent_id)
+    old = store.secrets().get(agent_id)
+    if action == "delete":
+        store.set_secret(agent_id, None)
+        store.audit("key.deleted", agent=agent_id)
+        return {"saved": False, "deleted": True}
+    if action == "validate":
+        if not old:
+            raise ApiError(400, "No key stored.")
+        status, detail, limits = providers.live_check(agent_id, old["key"])
+        store.audit("key.validated", agent=agent_id, result=status)
+        return {"check": status, "detail": detail, "ratelimits": limits}
+    key = body.get("key")
+    key = key.strip() if isinstance(key, str) else key
+    problem = providers.check_format(key)
+    if problem:
+        raise ApiError(400, problem)
+    force = body.get("force") is True
+    if action == "rotate":
+        if not old:
+            raise ApiError(400, "No key to rotate. Save one first.")
+        # test before replace: only a passing live check swaps the key, unless forced
+        status, detail, limits = providers.live_check(agent_id, key)
+        if status != "valid" and not force:
+            store.audit("key.rotate_refused", agent=agent_id, result=status)
+            return {"saved": False, "check": status, "detail": detail + " Old key kept."}
+    else:
+        if old:
+            raise ApiError(409, "A key is already stored. Use rotate.")
+        if body.get("live") is True:
+            status, detail, limits = providers.live_check(agent_id, key)
+            if status == "invalid" and not force:
+                return {"saved": False, "check": status, "detail": detail}
+        else:
+            status, detail, limits = "untested", "Format check only.", {}
+    with store.lock:
+        current = store.secrets().get(agent_id)
+        if current != old:
+            raise ApiError(409, "The stored key changed during the check. Try again.")
+        store.set_secret(agent_id, key)
+        store.audit("key.rotated" if old else "key.saved", agent=agent_id,
+                    result=status, forced=force and status != "valid")
+    return {"saved": True, "check": status, "detail": detail,
+            "masked": providers.mask(key), "ratelimits": limits}
+
+
+def diagrams():
+    result = []
+    for name in sorted(os.listdir(DIAGRAMS)):
+        if name.endswith(".mmd"):
+            with open(os.path.join(DIAGRAMS, name), encoding="utf-8") as handle:
+                title = name[:-4].split("-", 1)[1].replace("-", " ").capitalize()
+                result.append({"title": title, "source": handle.read()})
+    return result
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "AgentBridgeOS"
+    sys_version = ""  # do not advertise the Python version
+    timeout = 30
+
+    def log_message(self, *args):
+        pass  # the audit log is the record; request lines are not needed
+
+    def _send(self, status, payload, content_type="application/json"):
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def end_headers(self):
+        # Hooked here so library error replies (such as 501) carry the headers too.
+        for name, value in SECURITY_HEADERS:
+            self.send_header(name, value)
+        super().end_headers()
+
+    def _check_host(self):
+        port = self.server.server_address[1]
+        allowed = ("127.0.0.1:%d" % port, "localhost:%d" % port)
+        if self.headers.get("Host") not in allowed:
+            raise ApiError(403, "Host not allowed.")
+        origin = self.headers.get("Origin")
+        if origin and origin not in ["http://" + host for host in allowed]:
+            raise ApiError(403, "Origin not allowed.")
+
+    def _handle(self, method):
+        try:
+            self._check_host()
+            path = self.path.split("?", 1)[0]
+            method(path)
+        except ApiError as error:
+            self._send(error.status, {"error": str(error)})
+        except TaskError as error:
+            self._send(409, {"error": str(error)})
+        except Exception as error:
+            self._send(500, {"error": "Internal error (%s)." % type(error).__name__})
+
+    def do_GET(self):
+        self._handle(self._get)
+
+    def do_POST(self):
+        self._handle(self._post)
+
+    def _get(self, path):
+        store, tasks = self.server.store, self.server.tasks
+        if path in PAGES or path in FILES:
+            name, kind = FILES.get(path, ("index.html", "text/html"))
+            with open(os.path.join(STATIC, name), "rb") as handle:
+                return self._send(200, handle.read(), kind)
+        tasks.sweep()
+        if path == "/api/health":
+            return self._send(200, views.health(store))
+        if path == "/api/agents":
+            return self._send(200, views.agents(store))
+        if path == "/api/tasks":
+            rows = sorted(store.tasks().values(), key=lambda t: -t["created"])
+            return self._send(200, [_public(t) for t in rows[:200]])
+        match = re.match(r"^/api/tasks/([\w-]+)$", path)
+        if match:
+            task = store.tasks().get(match.group(1))
+            if not task:
+                raise ApiError(404, "Unknown task.")
+            return self._send(200, _public(task))
+        if path == "/api/metrics":
+            return self._send(200, views.metrics(store))
+        if path == "/api/mesh":
+            return self._send(200, views.mesh(store))
+        if path == "/api/audit":
+            return self._send(200, {"intact": store.audit_intact(),
+                                    "rows": store.audit_rows()[-100:][::-1]})
+        if path == "/api/config":
+            return self._send(200, store.config())
+        if path == "/api/diagrams":
+            return self._send(200, diagrams())
+        if path == "/api/external":
+            return self._send(200, views.external(store))
+        raise ApiError(404, "Not found.")
+
+    def _body(self):
+        if self.headers.get("X-ABOS") != "1":
+            raise ApiError(403, "Missing X-ABOS: 1 header.")
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            raise ApiError(415, "Send application/json.")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ApiError(400, "Bad Content-Length.")
+        if not 0 <= length <= MAX_BODY:
+            raise ApiError(413, "Body too large.")
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            raise ApiError(400, "Body is not valid JSON.")
+        if not isinstance(body, dict):
+            raise ApiError(400, "Body must be an object.")
+        return body
+
+    def _post(self, path):
+        body = self._body()
+        store, tasks = self.server.store, self.server.tasks
+        match = re.match(r"^/api/agents/(\w+)$", path)
+        if match:
+            return self._send(200, update_agent(store, match.group(1), body))
+        match = re.match(r"^/api/agents/(\w+)/key(?:/(rotate|validate|delete))?$", path)
+        if match:
+            return self._send(200, key_action(store, match.group(1), match.group(2) or "set", body))
+        if path == "/api/tasks":
+            task = tasks.create(body.get("title"), body.get("agent"), body.get("fallbacks"),
+                                body.get("lease_seconds"), body.get("max_attempts"))
+            return self._send(201, _public(task))
+        if path == "/api/claim":
+            # the only response that carries a lease id
+            return self._send(200, {"task": tasks.claim(body.get("agent"))})
+        match = re.match(r"^/api/tasks/([\w-]+)/(heartbeat|complete|fail)$", path)
+        if match:
+            task_id, action = match.groups()
+            lease = body.get("lease_id")
+            if action == "heartbeat":
+                task = tasks.heartbeat(task_id, lease)
+            elif action == "complete":
+                task = tasks.complete(task_id, lease, body.get("usage"), body.get("model"))
+            else:
+                task = tasks.fail(task_id, lease, body.get("error", ""))
+            return self._send(200, _public(task))
+        if path == "/api/demo":
+            return self._send(200, _public(tasks.demo()))
+        if path == "/api/demo/clear":
+            tasks.clear_demo()
+            return self._send(200, {"ok": True})
+        if path == "/api/settings":
+            folder = str(body.get("bridge_jobs_dir", "")).strip()
+            if folder:
+                folder = os.path.abspath(os.path.expanduser(folder))
+                if not os.path.isdir(folder):
+                    raise ApiError(400, "That folder does not exist.")
+            with store.lock:
+                config = store.config()
+                config["bridge_jobs_dir"] = folder
+                store.save_config(config)
+                store.audit("settings.updated")
+            return self._send(200, {"bridge_jobs_dir": folder})
+        raise ApiError(404, "Not found.")
+
+
+def _public(task):
+    """Lease ids act as capabilities, so read endpoints omit them."""
+    copy = dict(task)
+    if copy.get("lease"):
+        copy["lease"] = {k: v for k, v in copy["lease"].items() if k != "id"}
+    return copy
+
+
+def make_server(port, data_dir=None):
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    server.store = Store(data_dir)
+    server.tasks = Tasks(server.store)
+    return server
+
+
+def serve(port, data_dir=None):
+    server = make_server(port, data_dir)
+
+    def sweeper():
+        while True:
+            time.sleep(2)
+            try:
+                server.tasks.sweep()
+            except Exception as error:  # keep failover running; report the class only
+                print("sweep failed:", type(error).__name__, flush=True)
+
+    threading.Thread(target=sweeper, daemon=True).start()
+    print("Agent Bridge OS on http://127.0.0.1:%d" % port, flush=True)
+    server.serve_forever()

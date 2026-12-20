@@ -1,0 +1,9 @@
+data/
+secrets.json
+.env
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+# machine-specific notes, not for publication
+CURRENT-SETUP.md

@@ -1,0 +1,12 @@
+{
+  "agents": {
+    "claude": {
+      "enabled": true,
+      "model": "",
+      "fallbacks": ["openrouter"],
+      "limits": {"max_concurrent": 1, "lease_seconds": 300, "max_attempts": 3, "daily_token_budget": 0}
+    },
+    "openrouter": {"enabled": true}
+  },
+  "bridge_jobs_dir": ""
+}

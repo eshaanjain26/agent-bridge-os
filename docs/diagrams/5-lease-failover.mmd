@@ -1,0 +1,8 @@
+flowchart TD
+  A[Agent A holds lease] -->|no heartbeat| Expired[Lease expires]
+  Expired --> Sweep[Sweeper records timeout]
+  Sweep --> Next[Unused enabled fallback]
+  Next -->|found| B[Agent B claims task]
+  Next -->|none| Retry[Same agent retries]
+  B --> Result[Complete with new lease]
+  Expired --> Late[Late report from A is rejected]

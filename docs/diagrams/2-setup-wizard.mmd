@@ -1,0 +1,9 @@
+flowchart TD
+  Pick[Pick an agent] --> Detect[Detect CLI]
+  Detect -->|missing| Install[Install and sign in]
+  Detect -->|found| Key[Add API key if needed]
+  Install --> Key
+  Key --> Check[Validate key]
+  Check -->|rejected| Key
+  Check -->|accepted or skipped| Enable[Enable and set limits]
+  Enable --> Pick

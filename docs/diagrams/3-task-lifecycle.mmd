@@ -1,0 +1,9 @@
+flowchart TD
+  Created[Created] --> Queued[Queued]
+  Queued -->|claim| Leased[Leased]
+  Leased -->|heartbeat| Extended[Lease extended]
+  Extended --> Leased
+  Leased -->|complete| Done[Done]
+  Leased -->|error or expiry| Check[Attempts left]
+  Check -->|yes| Queued
+  Check -->|no| Failed[Failed]
