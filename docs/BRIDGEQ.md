@@ -54,6 +54,27 @@ a step within one run.
 `from-msg` does not claim or update the agentbus message. Do not also send the same
 message with `--dispatch`, or it runs twice.
 
+## Hermes ingress (off by default)
+
+`bridgeq/ingress.py` is the one submission path for eligible Hermes tasks:
+`to` is `hermes`, there is an `id`, and `payload.kind` is dev, research, draft,
+review or analysis. Everything else stays on the current path. Turn it on with
+`"hermes_ingress": {"enabled": true}` in the config.
+
+    python3 -m bridgeq --config CFG ingress submit message.json   # null = not taken
+    python3 -m bridgeq --config CFG ingress reconcile             # unacked tasks
+    python3 -m bridgeq --config CFG ingress ack TASK_ID           # after upstream accepted
+
+The task id is the idempotency key: a second submit returns the same job and does
+not run it again. In Python, `Ingress.deliver(task_id, send_ack)` reads the stored
+result, calls `send_ack`, and marks the task acked only if that succeeds. A crash
+between the two repeats the ack, so upstream must tolerate repeats.
+
+Rollback is flag off: submit returns nothing and `deliver` does nothing. Before the
+old path takes over, run `ingress reconcile`. Tasks under `open` are still queued in
+bridgeq and `completed` ones are not acked, so running them again on the old path
+repeats work. Stop the bridgeq workers, then finish or ack those by hand.
+
 ## Not verified
 
 - The agent commands in `config.example.json` have not been run through bridgeq.

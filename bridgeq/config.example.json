@@ -1,5 +1,6 @@
 {
   "vault": "~/path/to/obsidian-vault",
+  "hermes_ingress": {"enabled": false},
   "limits": {"max_queued_per_agent": 500, "max_depth": 2, "max_children": 8},
   "agents": {
     "claude": {"cmd": ["claude", "-p"], "stdin": "prompt", "cwd": "~/bridge/outbox", "concurrency": 2, "per_minute": 6},
