@@ -7,7 +7,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import providers, validate, vault as context_pool, views
+from . import providers, rbac, validate, vault as context_pool, views
 from .store import ROOT, Store
 from .tasks import TaskError, Tasks
 
@@ -192,6 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._check_host()
             path = self.path.split("?", 1)[0]
+            self._check_role(path)
             method(path)
         except ApiError as error:
             self._send(error.status, {"error": str(error)})
@@ -201,6 +202,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"error": str(error)})
         except Exception as error:
             self._send(500, {"error": "Internal error (%s)." % type(error).__name__})
+
+    def _check_role(self, path):
+        """Pages and static files stay open; the API needs a token once users exist."""
+        users = self.server.users
+        if not path.startswith("/api/") or not users.enabled():
+            return
+        who = users.authenticate(self.headers.get("Authorization"))
+        if not who:
+            raise ApiError(401, "A valid access token is required.")
+        if not rbac.allows(who[1], rbac.permission_for(self.command, path)):
+            raise ApiError(403, "Your role does not allow this.")
 
     def do_GET(self):
         self._handle(self._get)
@@ -345,6 +357,7 @@ def make_server(port, data_dir=None):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     server.store = Store(data_dir)
+    server.users = rbac.Users(server.store.dir)
     server.tasks = Tasks(server.store)
     server.vault = context_pool.for_store(server.store)
 

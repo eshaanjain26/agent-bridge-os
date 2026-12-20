@@ -28,12 +28,22 @@ export async function api(path, body) {
   const options = body === undefined ? {} : {
     method: 'POST', body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json', 'X-ABOS': '1' } };
+  // Only needed once users are configured; the token stays in this tab.
+  const token = sessionStorage.getItem('abosToken');
+  if (token) options.headers = { ...options.headers, Authorization: 'Bearer ' + token };
   let reply, data;
   try {
     reply = await fetch(path, options);
     data = await reply.json();
   } catch (e) {
     throw new Error('Cannot reach the server. Check that server.py is still running.');
+  }
+  if (reply.status === 401) {
+    const entered = window.prompt('Access token');
+    if (entered && entered.trim() !== token) {
+      sessionStorage.setItem('abosToken', entered.trim());
+      return api(path, body);
+    }
   }
   if (!reply.ok) throw new Error(data.error || 'Request failed (' + reply.status + ').');
   return data;

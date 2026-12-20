@@ -41,8 +41,9 @@ To find your way around the code, read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 
 ## What it does and does not do
 
-- It tracks tasks, leases, usage and keys. It does **not** call models or launch agents.
-  Your agent workers pull work through the API below.
+- The server tracks tasks, leases, usage and keys. It does not call models or launch
+  agents; your agent workers pull work through the API below. The optional bridgeq
+  workers and local model adapter do run agents and models. See [docs/OS.md](docs/OS.md).
 - "CLI found" means the program is on the machine. It does not prove you are signed in.
 - Live key tests exist for Claude, Gemini, DeepSeek, Codex, Grok and OpenRouter. Muse and
   Hermes get a format check only. Live tests have not been run against real vendors by the
@@ -80,8 +81,9 @@ page shows the graph and previews each pack. See [docs/CONTEXT-POOL.md](docs/CON
   plus no-sniff, no-framing, no-referrer and same-origin headers. No CORS is allowed.
 - Keys are stored in plain text in `data/secrets.json` with mode 600. `data/` is in
   `.gitignore`. The API only ever returns a masked key.
-- There is no user login. Any program running on this machine as any user can call the
-  API, including changing settings or deleting keys. Do not expose the port.
+- By default there is no login: any program on this machine, run by any user, can call
+  the API, including changing settings or deleting keys. Add users to require role based
+  tokens ([docs/OS.md](docs/OS.md)). Do not expose the port either way.
 - Task titles, briefs and error text are stored as given in `data/`. The vault redacts
   key-shaped strings, but do not put secrets in them.
 - The audit log is hash chained, which shows accidental or casual edits. It is not proof

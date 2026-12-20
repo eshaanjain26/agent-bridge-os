@@ -12,6 +12,10 @@ No framework and no build step. Edit a file, restart `server.py`, reload the pag
 | `store.py` | JSON files and the hash chained audit log |
 | `validate.py` | Every config rule and limit bound |
 | `providers.py` | Agent catalogue, CLI detection, live key checks |
+| `hardware.py`, `models.py` | Machine detection, model admission and loading |
+| `adapters.py` | Plugin adapters run by bridgeq workers |
+| `rbac.py`, `export.py`, `backup.py` | Roles, audit export, backups |
+| `mcp.py`, `a2a.py`, `__main__.py` | Protocol servers and the `python3 -m abos` CLI |
 
 ## Frontend (`static/`)
 

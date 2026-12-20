@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 - 2026-12-20
+
+### Added
+- Hardware detection (RAM, CPU, GPU, disk, OS) and memory-aware local model loading.
+- Plugin adapters for bridgeq workers, including a resumable Ollama adapter.
+- MCP server (stdio) and an A2A gateway subset.
+- Optional role-based tokens, audit export, and checksummed backup and restore.
+- Job cancel, and optional unlimited resume while the checkpoint keeps advancing.
+- Federation design (`docs/FEDERATION.md`, not implemented).
+
 ## 0.3.0 - 2026-12-20
 
 ### Added

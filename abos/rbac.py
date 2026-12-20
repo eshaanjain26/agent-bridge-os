@@ -1,0 +1,110 @@
+"""Roles and bearer tokens. Off until the first user is added.
+
+Only token hashes are stored, in <data>/users.json. A damaged file denies
+everyone rather than switching checks off.
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+
+ROLES = {
+    "viewer": {"read"},
+    "worker": {"read", "work"},
+    "operator": {"read", "work", "submit", "audit"},
+    "admin": {"read", "work", "submit", "audit", "admin"},
+}
+
+
+class Users:
+    def __init__(self, data_dir):
+        self.path = os.path.join(data_dir, "users.json")
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except FileNotFoundError:
+            return {}
+        if not isinstance(data, dict) or not all(
+                isinstance(u, dict) and u.get("role") in ROLES and isinstance(u.get("hash"), str)
+                for u in data.values()):
+            raise ValueError("users.json is damaged")
+        return data
+
+    def _save(self, data):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        fd = os.open(self.path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+        os.replace(self.path + ".tmp", self.path)
+
+    def enabled(self):
+        try:
+            return bool(self._load())
+        except ValueError:
+            return True
+
+    def add(self, name, role):
+        """Returns the token. It is shown once and cannot be recovered."""
+        if not re.match(r"^[\w.-]{1,40}$", name or ""):
+            raise ValueError("name must be 1-40 letters, digits, dot, dash or underscore")
+        if role not in ROLES:
+            raise ValueError("role must be one of: %s" % ", ".join(ROLES))
+        data = self._load()
+        if name in data:
+            raise ValueError("user already exists")
+        if not data and role != "admin":
+            raise ValueError("the first user must be an admin")
+        token = "abos_" + secrets.token_urlsafe(32)
+        data[name] = {"role": role, "hash": _hash(token)}
+        self._save(data)
+        return token
+
+    def remove(self, name):
+        data = self._load()
+        if name not in data:
+            raise ValueError("unknown user")
+        del data[name]
+        if data and not any(u["role"] == "admin" for u in data.values()):
+            raise ValueError("cannot remove the last admin while other users exist")
+        self._save(data)
+
+    def list(self):
+        return {name: user["role"] for name, user in self._load().items()}
+
+    def authenticate(self, header):
+        """(name, role) for an "Authorization: Bearer ..." value, else None."""
+        if not header or not header.startswith("Bearer "):
+            return None
+        digest = _hash(header[7:].strip())
+        try:
+            users = self._load()
+        except ValueError:
+            return None
+        for name, user in users.items():
+            if hmac.compare_digest(digest, user["hash"]):
+                return name, user["role"]
+        return None
+
+
+def _hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def allows(role, permission):
+    return permission in ROLES.get(role, ())
+
+
+def permission_for(method, path):
+    """Permission needed for a route on the main server. Unknown writes need admin."""
+    if method == "GET":
+        return "audit" if path == "/api/audit" else "read"
+    if path == "/api/claim" or re.match(r"^/api/tasks/[\w-]+/(heartbeat|complete|fail|checkpoint)$",
+                                        path):
+        return "work"
+    if path in ("/api/tasks", "/api/vault/notes", "/api/demo", "/api/demo/clear"):
+        return "submit"
+    return "admin"
