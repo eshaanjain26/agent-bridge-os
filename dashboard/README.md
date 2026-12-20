@@ -27,3 +27,5 @@ passed through redact(); key files are never read.
 ## Origin
 
 Copied from ~/agent-dashboard/dashboard_server.py on 2026-12-20.
+
+Autopush: LaunchAgent com.eshaan.autopush-agent-bridge-os commits and pushes this repo every 30 minutes.
