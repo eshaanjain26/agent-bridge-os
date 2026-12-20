@@ -35,6 +35,8 @@ def main(argv=None):
     b = sub.add_parser("backup")
     b.add_argument("out")
     b.add_argument("--include-secrets", action="store_true")
+    b.add_argument("--accept-plaintext-secrets", action="store_true",
+                   help="required with --include-secrets; the zip is not encrypted")
     sub.add_parser("verify").add_argument("file")
     r = sub.add_parser("restore")
     r.add_argument("file")
@@ -85,7 +87,12 @@ def main(argv=None):
             if not os.path.isdir(args.data):
                 raise ValueError("no data folder at %s" % args.data)
             vault = os.environ.get("ABOS_VAULT_DIR") or Store(args.data).config()["vault_dir"]
-            _show(backup.create(args.data, args.out, args.include_secrets, vault or None))
+            made = backup.create(args.data, args.out, args.include_secrets, vault or None,
+                                 args.accept_plaintext_secrets)
+            if made["includes_secrets"]:
+                print("WARNING: %s holds your API keys unencrypted. Keep it private."
+                      % args.out, file=sys.stderr)
+            _show(made)
         elif args.cmd == "verify":
             problems = backup.verify(args.file)[1]
             _show({"ok": not problems, "problems": problems})

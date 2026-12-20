@@ -87,24 +87,38 @@ def _meminfo(probes, field):
     return None
 
 
-def _vm_stat_available(text):
+PRESSURE = {"1": "normal", "2": "warning", "4": "critical"}
+
+
+def _pressure(probes):
+    """macOS kernel memory pressure level, or None if it cannot be read."""
+    text = _try(lambda: probes.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"]))
+    return PRESSURE.get((text or "").strip())
+
+
+def _vm_stat_available(text, pressure=None):
+    """An estimate. Inactive pages can need compressing or swapping before reuse,
+    so they only count while the kernel is not reporting pressure."""
     page, pages = 4096, 0
+    counted = ("Pages free", "Pages speculative")
+    if pressure not in ("warning", "critical"):
+        counted += ("Pages inactive",)
     for line in text.splitlines():
         if "page size of" in line:
             page = int(line.split("page size of")[1].split()[0])
-        elif line.startswith(("Pages free", "Pages inactive", "Pages speculative")):
+        elif line.startswith(counted):
             pages += int(line.split(":")[1].strip().rstrip("."))
     return pages * page or None
 
 
-def _memory(probes, system):
+def _memory(probes, system, pressure=None):
     """(total, available) in bytes. A Linux container limit lowers both."""
     if system == "Windows":
         return _try(probes.windows_memory) or (None, None)
     total = _try(probes.sysconf_ram)
     available = None
     if system == "Darwin":
-        available = _try(lambda: _vm_stat_available(probes.run(["vm_stat"]) or ""))
+        available = _try(lambda: _vm_stat_available(probes.run(["vm_stat"]) or "", pressure))
     elif system == "Linux":
         total = total or _try(lambda: _meminfo(probes, "MemTotal"))
         available = _try(lambda: _meminfo(probes, "MemAvailable"))
@@ -151,7 +165,8 @@ def _gpus(probes, system, machine, cpu):
 def detect(path=".", probes=None):
     probes = probes or Probes()
     system, machine = probes.system(), probes.machine()
-    total, available = _memory(probes, system)
+    pressure = _pressure(probes) if system == "Darwin" else None
+    total, available = _memory(probes, system, pressure)
     cpu = _cpu_model(probes, system)
     disk = _try(lambda: probes.disk(path)) or (None, None)
     gpus = _gpus(probes, system, machine, cpu)
@@ -160,10 +175,12 @@ def detect(path=".", probes=None):
         warnings.append("Total RAM could not be read.")
     if available is None:
         warnings.append("Available RAM could not be read.")
+    if pressure in ("warning", "critical"):
+        warnings.append("macOS reports %s memory pressure." % pressure)
     if not gpus:
         warnings.append("No GPU detected. Only NVIDIA, Linux AMD and Apple silicon are checked.")
     return {"os": system, "os_version": probes.release(), "arch": machine,
             "cpu_model": cpu, "cpu_cores": probes.cpu_count(),
             "ram_total_gb": _gb(total), "ram_available_gb": _gb(available),
-            "gpus": gpus, "disk_total_gb": _gb(disk[0]), "disk_free_gb": _gb(disk[1]),
+            "memory_pressure": pressure, "gpus": gpus, "disk_total_gb": _gb(disk[0]), "disk_free_gb": _gb(disk[1]),
             "warnings": warnings}

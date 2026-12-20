@@ -1,6 +1,7 @@
 """Back up and restore the data directory as a checksummed zip.
 
-API keys (secrets.json) are left out unless asked for. SQLite files are copied
+API keys (secrets.json and copies named after it) are left out. Including them
+takes two separate flags, because the zip is not encrypted. SQLite files are copied
 with SQLite's backup API, so a running queue gives a consistent copy. Restore
 only writes into a new or empty folder.
 """
@@ -41,7 +42,10 @@ def _read(path):
             return handle.read()
 
 
-def create(data_dir, out, include_secrets=False, vault_dir=None):
+def create(data_dir, out, include_secrets=False, vault_dir=None, accept_plaintext_secrets=False):
+    if include_secrets and not accept_plaintext_secrets:
+        raise ValueError("including secrets writes API keys unencrypted into the zip; "
+                         "also pass --accept-plaintext-secrets if you mean it")
     data_dir = os.path.realpath(data_dir)
     if not os.path.isdir(data_dir):
         raise ValueError("no data folder at %s" % data_dir)
@@ -61,7 +65,8 @@ def create(data_dir, out, include_secrets=False, vault_dir=None):
                                                             zipfile.ZIP_DEFLATED) as archive:
             for name, path in entries:
                 base = os.path.basename(name)
-                if base.endswith(SKIP_SUFFIXES) or (base == "secrets.json" and not include_secrets):
+                if base.endswith(SKIP_SUFFIXES) or (
+                        base.lower().startswith("secrets.json") and not include_secrets):
                     continue
                 data = _read(path)
                 checksums[name] = hashlib.sha256(data).hexdigest()

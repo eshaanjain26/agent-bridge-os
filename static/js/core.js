@@ -24,6 +24,8 @@ let redraw = async () => {};
 export const onRefresh = (fn) => { redraw = fn; };
 export const refresh = () => redraw();
 
+let prompts = 0;  // how many times the access token has been asked for
+
 export async function api(path, body) {
   const options = body === undefined ? {} : {
     method: 'POST', body: JSON.stringify(body),
@@ -31,6 +33,7 @@ export async function api(path, body) {
   // Only needed once users are configured; the token stays in this tab.
   const token = sessionStorage.getItem('abosToken');
   if (token) options.headers = { ...options.headers, Authorization: 'Bearer ' + token };
+  const seen = prompts;
   let reply, data;
   try {
     reply = await fetch(path, options);
@@ -39,10 +42,17 @@ export async function api(path, body) {
     throw new Error('Cannot reach the server. Check that server.py is still running.');
   }
   if (reply.status === 401) {
-    const entered = window.prompt('Access token');
-    if (entered && entered.trim() !== token) {
-      sessionStorage.setItem('abosToken', entered.trim());
-      return api(path, body);
+    // Pages send several requests at once and each gets a 401. Ask only once:
+    // retry if the token changed since this one was sent, and give up if the
+    // question was already asked and left unanswered.
+    if (sessionStorage.getItem('abosToken') !== token) return api(path, body);
+    if (prompts === seen) {
+      prompts += 1;
+      const entered = (window.prompt('Access token') || '').trim();
+      if (entered && entered !== token) {
+        sessionStorage.setItem('abosToken', entered);
+        return api(path, body);
+      }
     }
   }
   if (!reply.ok) throw new Error(data.error || 'Request failed (' + reply.status + ').');

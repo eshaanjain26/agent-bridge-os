@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -128,6 +129,18 @@ class HardwareTest(unittest.TestCase):
             "/sys/fs/cgroup/memory.max": str(8 * GB),
             "/sys/fs/cgroup/memory.current": str(2 * GB)})
         self.assertEqual((hw["ram_total_gb"], hw["ram_available_gb"]), (8, 6))
+
+    def test_memory_pressure_drops_inactive_pages(self):
+        vm = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+              "Pages free: 65536.\nPages inactive: 196608.\nPages speculative: 65536.\n")
+        for level, name, gb in (("1", "normal", 5), ("2", "warning", 2), ("4", "critical", 2),
+                                (None, None, 5), ("junk", None, 5)):
+            outputs = {"vm_stat": vm}
+            if level:
+                outputs["sysctl"] = level + "\n"
+            hw = machine(16, outputs=outputs)
+            self.assertEqual((hw["memory_pressure"], hw["ram_available_gb"]), (name, gb), level)
+            self.assertEqual(any("pressure" in w for w in hw["warnings"]), gb == 2, level)
 
     def test_unknown_stays_unknown(self):
         class Broken(FakeProbes):
@@ -318,6 +331,85 @@ class RbacTest(Temp):
         self.assertIsNone(users.authenticate("Bearer x"))
 
 
+# Every /api route on the main server, with the lowest role allowed to use it.
+ROUTES = (
+    ("viewer", "/api/health", None), ("viewer", "/api/agents", None),
+    ("viewer", "/api/tasks", None), ("viewer", "/api/tasks/nope", None),
+    ("viewer", "/api/metrics", None), ("viewer", "/api/mesh", None),
+    ("viewer", "/api/config", None), ("viewer", "/api/diagrams", None),
+    ("viewer", "/api/external", None), ("viewer", "/api/vault/graph", None),
+    ("viewer", "/api/vault/search?q=x", None), ("viewer", "/api/vault/note/nope", None),
+    ("viewer", "/api/vault/pack/nope", None), ("viewer", "/api/unknown", None),
+    ("operator", "/api/audit", None),
+    ("worker", "/api/claim", {"agent": "claude"}),
+    ("worker", "/api/tasks/nope/heartbeat", {}), ("worker", "/api/tasks/nope/complete", {}),
+    ("worker", "/api/tasks/nope/fail", {}), ("worker", "/api/tasks/nope/checkpoint", {}),
+    ("operator", "/api/tasks", {"title": "t", "agent": "claude"}),
+    ("operator", "/api/vault/notes", {}), ("operator", "/api/demo", {}),
+    ("operator", "/api/demo/clear", {}),
+    ("admin", "/api/agents/claude", {}), ("admin", "/api/agents/claude/key", {}),
+    ("admin", "/api/agents/claude/key/rotate", {}),
+    ("admin", "/api/agents/claude/key/validate", {}),
+    ("admin", "/api/agents/claude/key/delete", {}), ("admin", "/api/settings", {}),
+    ("admin", "/api/unknown", {}),
+)
+
+
+class RouteAuthTest(Temp):
+    def test_every_route_with_and_without_a_token(self):
+        port = start(self, server.make_server(0, self.tmp))
+        users = rbac.Users(self.tmp)
+        order = ("admin", "operator", "worker", "viewer")  # most to least powerful
+        tokens = {role: users.add(role, role) for role in order}
+        for needed, path, body in ROUTES:
+            with self.subTest(path=path, post=body is not None):
+                self.assertEqual(call(port, path, body=body)[0], 401)
+                self.assertEqual(call(port, path, "wrong", body)[0], 401)
+                for role in order:
+                    status = call(port, path, tokens[role], body)[0]
+                    if order.index(role) <= order.index(needed):
+                        self.assertNotIn(status, (401, 403, 500), role)
+                    else:
+                        self.assertEqual(status, 403, role)
+
+
+# Runs core.js in node with a stand-in browser: six requests at once, as the dashboard does.
+PROMPT_SCRIPT = """
+const fs = require('fs');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+let answers, asked, store;
+globalThis.sessionStorage = {
+  getItem: (k) => k in store ? store[k] : null, setItem: (k, v) => { store[k] = v; } };
+globalThis.window = { prompt: () => { asked += 1; return answers.shift() ?? null; } };
+globalThis.fetch = async (path, options) => {
+  const ok = (options.headers || {}).Authorization === 'Bearer good';
+  return { status: ok ? 200 : 401, ok, json: async () => ok ? {} : { error: 'no' } };
+};
+(async () => {
+  const out = [];
+  for (const given of [['good'], [], ['bad', 'good'], ['bad']]) {
+    const { api } = await import('data:text/javascript,' + encodeURIComponent(
+      source + '//' + out.length));
+    answers = [...given]; asked = 0; store = {};
+    const results = await Promise.allSettled([1, 2, 3, 4, 5, 6].map(() => api('/api/x')));
+    out.push([asked, results.filter((r) => r.status === 'fulfilled').length]);
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TokenPromptTest(unittest.TestCase):
+    def test_parallel_requests_share_one_prompt(self):
+        core = os.path.join(server.STATIC, "js", "core.js")
+        done = subprocess.run(["node", "-e", PROMPT_SCRIPT, core], capture_output=True,
+                              text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # [prompts, successes]: right token, cancel, wrong then right, wrong then cancel
+        self.assertEqual(json.loads(done.stdout), [[1, 6], [1, 0], [2, 6], [2, 0]])
+
+
 class ExportBackupTest(Temp):
     def seed(self):
         store = Store(self.path("data"))
@@ -350,6 +442,35 @@ class ExportBackupTest(Temp):
             backup.restore(self.path("b.zip"), self.path("new"))
         with self.assertRaises(ValueError):
             backup.create(self.path("data"), self.path("data", "in.zip"))
+
+    def test_backup_secrets_need_a_second_flag(self):
+        self.seed()
+        data = self.path("data")
+        shutil.copy(os.path.join(data, "secrets.json"), os.path.join(data, "secrets.json.bak"))
+        with self.assertRaises(ValueError):
+            backup.create(data, self.path("no.zip"), include_secrets=True)
+        self.assertFalse(os.path.exists(self.path("no.zip")))
+        # A vault folder that contains the data folder must not smuggle the keys in.
+        backup.create(data, self.path("plain.zip"), vault_dir=self.tmp)
+        with zipfile.ZipFile(self.path("plain.zip")) as archive:
+            self.assertFalse([n for n in archive.namelist() if "secrets.json" in n])
+        base = [sys.executable, "-m", "abos", "--data", data, "backup"]
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+        def run(*args):
+            return subprocess.run(base + list(args), cwd=root, capture_output=True,
+                                  text=True, timeout=60)
+
+        refused = run(self.path("cli-no.zip"), "--include-secrets")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("--accept-plaintext-secrets", refused.stderr)
+        self.assertFalse(os.path.exists(self.path("cli-no.zip")))
+        allowed = run(self.path("yes.zip"), "--include-secrets", "--accept-plaintext-secrets")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertIn("WARNING", allowed.stderr)
+        self.assertNotIn("not-a-real-key", allowed.stdout + allowed.stderr)
+        with zipfile.ZipFile(self.path("yes.zip")) as archive:
+            self.assertIn("secrets.json", archive.namelist())
 
     def test_restore_rejects_tampering(self):
         for name, digest in (("../escape", None), ("ok", "0" * 64)):

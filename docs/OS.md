@@ -23,7 +23,10 @@ The usable budget is total RAM minus the larger of 2.5 GB or 20%. A discrete GPU
 pool of 90% of its VRAM. A model's footprint is **estimated** as size * 1.2 + 0.5 GB; set
 `footprint_gb` once measured. A model that does not fit beside the loaded ones evicts the
 lowest priority, least recently used first. Loading also respects the RAM that is free
-right now, which on macOS is a conservative reading.
+right now. On macOS that is an estimate from `vm_stat`: free, speculative and inactive
+pages. Some inactive pages must be compressed or swapped before they can be reused, so
+when the kernel reports memory pressure (`kern.memorystatus_vm_pressure_level` above
+normal) inactive pages are not counted. If the level cannot be read, they are.
 
 Config keys: `models` (`[{"name", "size_gb", "priority", "footprint_gb"}]`) and `policy`
 (`reserve_fraction`, `reserve_min_gb`, `vram_fraction`). Without `models`, the installed
@@ -81,8 +84,8 @@ willing to give the caller.
 
 ## Backups and exports
 
-`secrets.json` is left out unless you pass `--include-secrets`, and the zip is not
-encrypted. Task text and the vault are inside it. Restore writes only into an empty
+`secrets.json` is left out. Including it takes both `--include-secrets` and
+`--accept-plaintext-secrets`, because the zip is not encrypted. Task text and the vault are inside it. Restore writes only into an empty
 folder; to use it, start with `ABOS_DATA_DIR=<folder>`. A vault from outside the data
 folder lands in `vault-external/`. Queue databases are consistent copies; take backups
 while the server is idle if the JSON files must match each other exactly.

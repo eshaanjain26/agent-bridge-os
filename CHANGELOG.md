@@ -8,6 +8,8 @@
 - MCP server (stdio) and an A2A gateway subset.
 - Optional role-based tokens, audit export, and checksummed backup and restore.
 - Job cancel, and optional unlimited resume while the checkpoint keeps advancing.
+- Backups need a second flag to include API keys. The macOS free-memory estimate is lower
+  under memory pressure. The web page asks for the access token once, not once per request.
 - Federation design (`docs/FEDERATION.md`, not implemented).
 
 ## 0.3.0 - 2026-12-20
