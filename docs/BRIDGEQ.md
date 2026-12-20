@@ -57,8 +57,20 @@ message with `--dispatch`, or it runs twice.
 ## Hermes ingress (off by default)
 
 `bridgeq/ingress.py` is the one submission path for eligible Hermes tasks:
-`to` is `hermes`, there is an `id`, and `payload.kind` is dev, research, draft,
-review or analysis. Everything else stays on the current path. Turn it on with
+`to` is `hermes`, `type` is `task`, there is an `id`, and `payload.kind` is
+gmail_search, gmail_read, dev, research, draft, review or analysis. Everything
+else stays on the current path.
+
+Live record shape (read from `bin/agentbus.py` and the message files, structure
+only): `id` "msg-<12 hex>", `from`, `to`, `type` message|task|deliverable,
+`subject`, `body`, `payload` {"kind": ...}, `reply_to`, `status`. Hermes records
+use kinds the Hermes bridge accepts: gmail_search, gmail_read, gmail_send,
+gmail_draft, instruction. Mismatches with the first version: it never took any
+real Hermes record (dev/research/... are not Hermes kinds), and it ignored `type`.
+`gmail_send`, `gmail_draft` and `instruction` are not taken. `instruction` is free
+text and can send, so it is taken only when the sender sets `payload.retry_safe`
+to true. The Hermes bridge's own HTTP task shape (top-level `kind`, `instruction`)
+is a different record and has no adapter here. Turn it on with
 `"hermes_ingress": {"enabled": true}` in the config.
 
     python3 -m bridgeq --config CFG ingress submit message.json   # null = not taken
@@ -67,8 +79,11 @@ review or analysis. Everything else stays on the current path. Turn it on with
 
 The task id is the idempotency key: a second submit returns the same job and does
 not run it again. In Python, `Ingress.deliver(task_id, send_ack)` reads the stored
-result, calls `send_ack`, and marks the task acked only if that succeeds. A crash
-between the two repeats the ack, so upstream must tolerate repeats.
+result, claims that finish in the ingress database, calls `send_ack(record)`, and
+marks the task acked only if that succeeds and the job has not finished again.
+A second deliverer gets False without sending. A failed send clears the claim. A
+crash leaves a claim that expires after 300 s, then the ack is sent again with the
+same `record["ack_key"]`, so upstream must treat repeats of that key as one.
 
 Rollback is flag off: submit returns nothing and `deliver` does nothing. Before the
 old path takes over, run `ingress reconcile`. Tasks under `open` are still queued in

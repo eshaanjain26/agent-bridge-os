@@ -13,16 +13,32 @@ from pathlib import Path
 from .queue import Queue
 
 AGENT = "hermes"
-# Only these task kinds are rerun automatically. Anything else (sends, posts,
-# unknown kinds) has side effects and is never taken by this adapter.
-SAFE_KINDS = {"dev", "research", "draft", "review", "analysis"}
+# Real agentbus Hermes records (read from bin/agentbus.py and the message files,
+# structure only): id "msg-<12 hex>", to, from, type message|task|deliverable,
+# subject, body, payload {"kind": ...}, reply_to, status. The Hermes bridge
+# accepts kinds gmail_search, gmail_read, gmail_send, gmail_draft, instruction.
+# A task is only taken when type is "task" and the kind has no side effects.
+# "instruction" is free text and can send, so it needs payload.retry_safe=true.
+SAFE_KINDS = {"gmail_search", "gmail_read",
+              "dev", "research", "draft", "review", "analysis"}   # last five: orchestrator kinds
 FINAL = ("done", "dead")
+CLAIM_TTL_S = 300      # a delivery claim older than this is a crashed deliverer
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingress(
   task_id TEXT PRIMARY KEY, job_id TEXT NOT NULL,
-  acked_at REAL, acked_finished_at REAL)
+  acked_at REAL, acked_finished_at REAL,
+  claim_finished_at REAL, claim_at REAL)
 """
+
+
+def _safe(payload):
+    if not isinstance(payload, dict):
+        return False
+    kind = payload.get("kind")
+    if isinstance(kind, str) and kind in SAFE_KINDS:
+        return True
+    return kind == "instruction" and payload.get("retry_safe") is True
 
 
 def from_message(message):
@@ -30,18 +46,17 @@ def from_message(message):
     payload = message.get("payload") or {}
     return {"agent": message["to"], "title": message.get("subject") or "",
             "payload": {"body": message.get("body"), "data": payload,
-                        "from": message.get("from"), "message_id": message["id"]},
+                        "from": message.get("from"), "type": message.get("type"),
+                        "message_id": message["id"]},
             "idempotency_key": "msg:" + message["id"],
-            "retry_safe": payload.get("kind") in SAFE_KINDS}
+            "retry_safe": _safe(payload)}
 
 
 def eligible(message):
-    """A Hermes task with an id and a side-effect free kind."""
-    payload = message.get("payload")
-    kind = payload.get("kind") if isinstance(payload, dict) else None
-    return (message.get("to") == AGENT
+    """A Hermes task record (type "task") with an id and a side-effect free kind."""
+    return (message.get("to") == AGENT and message.get("type") == "task"
             and isinstance(message.get("id"), str) and bool(message["id"])
-            and isinstance(kind, str) and kind in SAFE_KINDS)
+            and _safe(message.get("payload")))
 
 
 class Ingress:
@@ -57,6 +72,10 @@ class Ingress:
             self._queue = Queue(self.db_path, self.limits)
             with self._queue._tx() as con:
                 con.execute(SCHEMA)
+                cols = {r["name"] for r in con.execute("PRAGMA table_info(ingress)")}
+                for col in ("claim_finished_at", "claim_at"):
+                    if col not in cols:
+                        con.execute("ALTER TABLE ingress ADD COLUMN %s REAL" % col)
         return self._queue
 
     def submit(self, message):
@@ -106,6 +125,7 @@ class Ingress:
                 "result": json.loads(r["result"]) if done and r["result"] else None,
                 "reason": r["reason"], "finished_at": r["finished_at"],
                 # A requeued job that finishes again has to be acked again.
+                "ack_key": "%s:%r" % (r["task_id"], r["finished_at"]),
                 "acked": final and r["acked_at"] is not None
                          and r["acked_finished_at"] == r["finished_at"]})
         return out
@@ -133,32 +153,72 @@ class Ingress:
         return out
 
     def mark_acked(self, task_id, finished_at=None):
-        """Call only after upstream accepted the result. False = nothing final."""
-        record = self.get(task_id)
-        if not record or record["status"] not in FINAL:
+        """Call only after upstream accepted the result. False = nothing final,
+        or the job finished again since finished_at (it is still owed)."""
+        self._open()
+        with self._queue._tx() as con:
+            return self._ack(con, task_id, finished_at)
+
+    def _ack(self, con, task_id, finished_at):
+        row = con.execute("SELECT j.status,j.finished_at FROM ingress i JOIN jobs j"
+                          " ON j.id=i.job_id WHERE i.task_id=?", (task_id,)).fetchone()
+        if not row or row["status"] not in FINAL:
             return False
-        if finished_at is None:
-            finished_at = record["finished_at"]
+        if finished_at is not None and row["finished_at"] != finished_at:
+            return False
+        con.execute("UPDATE ingress SET acked_at=?,acked_finished_at=?,"
+                    "claim_finished_at=NULL,claim_at=NULL WHERE task_id=?",
+                    (self._queue.clock(), row["finished_at"], task_id))
+        return True
+
+    def _claim(self, task_id):
+        """Atomically take the right to deliver this finish. None = not ours."""
         queue = self._open()
         with queue._tx() as con:
-            con.execute("UPDATE ingress SET acked_at=?,acked_finished_at=? WHERE task_id=?",
-                        (queue.clock(), finished_at, task_id))
-        return True
+            found = self._records(con, "i.task_id=?", (task_id,))
+            if not found or found[0]["status"] not in FINAL:
+                return None
+            record = found[0]
+            if record["acked"]:
+                return "acked"
+            row = con.execute("SELECT claim_finished_at,claim_at FROM ingress"
+                              " WHERE task_id=?", (task_id,)).fetchone()
+            now = queue.clock()
+            if (row["claim_finished_at"] == record["finished_at"]
+                    and row["claim_at"] is not None and now - row["claim_at"] < CLAIM_TTL_S):
+                return None
+            con.execute("UPDATE ingress SET claim_finished_at=?,claim_at=? WHERE task_id=?",
+                        (record["finished_at"], now, task_id))
+            return record
+
+    def _release(self, task_id, finished_at):
+        with self._queue._tx() as con:
+            con.execute("UPDATE ingress SET claim_finished_at=NULL,claim_at=NULL"
+                        " WHERE task_id=? AND claim_finished_at IS ?", (task_id, finished_at))
 
     def deliver(self, task_id, send_ack):
         """Ack one finished task upstream, from the stored result.
 
         send_ack(record) must raise or return False if upstream did not accept;
-        the task then stays listed by reconcile(). Returns True once acked.
-        Flag off: does nothing. Do not run two deliverers at once.
+        the task then stays listed by reconcile(). It must be idempotent: after a
+        crash between upstream accept and our commit it runs again for the same
+        record["ack_key"]. Returns True once acked. Flag off: does nothing.
+        Safe with several deliverers: one claims the finish, the others get
+        False without sending. A claim left by a crash expires after CLAIM_TTL_S.
+        If the job finished again meanwhile, this ack is not recorded (False).
         """
         if not self.enabled:
             return False
-        record = self.get(task_id)
-        if not record or record["status"] not in FINAL:
+        record = self._claim(task_id) if self.db_path.exists() else None
+        if record is None:
             return False
-        if record["acked"]:
+        if record == "acked":
             return True
-        if send_ack(record) is False:
-            return False
+        try:
+            if send_ack(record) is False:
+                self._release(task_id, record["finished_at"])
+                return False
+        except BaseException:
+            self._release(task_id, record["finished_at"])
+            raise
         return self.mark_acked(task_id, record["finished_at"])

@@ -1,5 +1,6 @@
 import io
 import json
+import threading
 import sys
 import tempfile
 import unittest
@@ -9,15 +10,24 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bridgeq.__main__ import main                    # noqa: E402
-from bridgeq.ingress import Ingress                  # noqa: E402
+from bridgeq.ingress import Ingress, from_message                  # noqa: E402
 from bridgeq.queue import Backpressure, Queue        # noqa: E402
 
 ON = {"hermes_ingress": {"enabled": True}}
 
 
-def task(task_id="t-1", kind="research", body="look", to="hermes"):
+def task(task_id="t-1", kind="research", body="look", to="hermes", type="task"):
     return {"id": task_id, "to": to, "from": "orch", "subject": "s", "body": body,
-            "payload": {"kind": kind}}
+            "type": type, "payload": {"kind": kind}}
+
+
+def real(kind="gmail_search", type="task", extra=None):
+    """Shape of a live agentbus record for Hermes (fake values)."""
+    payload = {"kind": kind}
+    payload.update(extra or {})
+    return {"id": "msg-0123456789ab", "from": "muse", "to": "hermes", "type": type,
+            "subject": "find mail", "body": "search for X", "payload": payload,
+            "reply_to": None, "status": "unread", "created_at": "2026-12-20T00:00:00Z"}
 
 
 class IngressTest(unittest.TestCase):
@@ -123,6 +133,116 @@ class IngressTest(unittest.TestCase):
         with self.assertRaises(Backpressure):
             full.submit(task())
         self.assertIsNone(full.get("t-1"))
+
+    # ---- real shape, races, retries ------------------------------------
+
+    def test_real_agentbus_shape_eligibility(self):
+        self.assertIsNotNone(self.ingress.submit(real("gmail_search")))
+        self.assertIsNotNone(Ingress(ON, self.db).submit(
+            dict(real("gmail_read"), id="msg-aaaaaaaaaaaa")))
+        for message in (real("gmail_send"), real("gmail_draft"),
+                        real("instruction"),                       # free text, not safe
+                        real("instruction", extra={"retry_safe": "yes"}),
+                        real("gmail_search", type="message"),      # chat, not a task
+                        real("gmail_search", type="deliverable")):
+            self.assertIsNone(self.ingress.submit(dict(message, id="msg-bbbbbbbbbbbb")))
+        opted = self.ingress.submit(real("instruction", extra={"retry_safe": True}))
+        self.assertIsNotNone(opted)
+        self.assertTrue(from_message(real("gmail_read"))["retry_safe"])
+        self.assertFalse(from_message(real("instruction"))["retry_safe"])
+        self.assertEqual(from_message(real())["idempotency_key"], "msg:msg-0123456789ab")
+
+    def test_changed_content_is_flagged_not_queued(self):
+        first = self.ingress.submit(real())
+        self.assertFalse(first["payload_changed"])
+        changed = self.ingress.submit(dict(real(), body="different"))
+        self.assertEqual((changed["job_id"], changed["created"], changed["payload_changed"]),
+                         (first["job_id"], False, True))
+        job = self.q.claim("hermes", "w")
+        self.assertEqual(job["payload"]["body"], "search for X")
+        self.assertIsNone(self.q.claim("hermes", "w"))
+
+    def test_concurrent_delivery_sends_once(self):
+        self.ingress.submit(task())
+        self.run_job("r")
+        sent, started, release = [], threading.Event(), threading.Event()
+
+        def slow(record):
+            sent.append(record["ack_key"])
+            started.set()
+            self.assertTrue(release.wait(10))
+
+        results = []
+        first = threading.Thread(target=lambda: results.append(
+            Ingress(ON, self.db).deliver("t-1", slow)))
+        first.start()
+        self.assertTrue(started.wait(10))
+        second = Ingress(ON, self.db).deliver("t-1", slow)    # claimed elsewhere
+        release.set()
+        first.join(10)
+        self.assertFalse(second)
+        self.assertEqual(results, [True])
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(Ingress(ON, self.db).deliver("t-1", self.fail))   # already acked
+
+    def test_failed_send_clears_the_claim(self):
+        self.ingress.submit(task())
+        self.run_job()
+
+        def boom(record):
+            raise OSError("down")
+
+        with self.assertRaises(OSError):
+            self.ingress.deliver("t-1", boom)
+        self.assertFalse(self.ingress.deliver("t-1", lambda r: False))
+        sent = []
+        self.assertTrue(self.ingress.deliver("t-1", lambda r: sent.append(r)))
+        self.assertEqual(len(sent), 1)
+
+    def test_crash_after_upstream_accept_retries_with_same_key(self):
+        self.ingress.submit(task())
+        self.run_job()
+        upstream = set()                       # idempotent upstream, keyed by ack_key
+        record = self.ingress._claim("t-1")    # deliverer claims, sends, then dies
+        upstream.add(record["ack_key"])
+        later = Ingress(ON, self.db)
+        self.assertFalse(later.deliver("t-1", self.fail))            # claim still fresh
+        with later._queue._tx() as con:                              # claim expires
+            con.execute("UPDATE ingress SET claim_at=claim_at-1000")
+        self.assertTrue(later.deliver("t-1", lambda r: upstream.add(r["ack_key"])))
+        self.assertEqual(len(upstream), 1)
+        self.assertEqual(later.reconcile()["completed"], [])
+
+    def test_ack_not_recorded_if_job_finished_again_mid_delivery(self):
+        job_id = self.ingress.submit(task())["job_id"]
+        job = self.q.claim("hermes", "w")
+        self.q.fail(job_id, job["lease_token"], "broke", retry=False)
+
+        def requeue_and_finish(record):
+            self.q.requeue(job_id)
+            self.run_job("second")
+
+        self.assertFalse(self.ingress.deliver("t-1", requeue_and_finish))
+        owed = self.ingress.reconcile()["completed"]
+        self.assertEqual([(r["task_id"], r["result"]) for r in owed], [("t-1", "second")])
+        self.assertFalse(self.ingress.mark_acked("t-1", finished_at=1.0))
+        sent = []
+        self.assertTrue(self.ingress.deliver("t-1", lambda r: sent.append(r["result"])))
+        self.assertEqual(sent, ["second"])
+
+    def test_flag_off_reconcile_and_ack_drain(self):
+        self.ingress.submit(task("a"))
+        self.ingress.submit(task("b"))
+        self.run_job("ra")
+        off = Ingress({}, self.db)
+        listed = off.reconcile()
+        self.assertEqual([r["task_id"] for r in listed["completed"]], ["a"])
+        self.assertEqual([r["task_id"] for r in listed["open"]], ["b"])
+        self.assertFalse(off.deliver("a", self.fail))             # deliver stays off
+        self.assertTrue(off.mark_acked("a"))                      # manual drain works
+        self.assertFalse(off.mark_acked("b"))                     # not final yet
+        self.assertEqual(off.reconcile()["completed"], [])
+        self.assertIsNone(off.submit(task("c")))
 
 
 if __name__ == "__main__":
