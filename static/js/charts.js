@@ -1,5 +1,5 @@
 // Hand-drawn SVG: horizontal bars, limit meters, the mesh graph and flowcharts.
-import { el, sv, number, slug, empty } from './core.js';
+import { el, sv, number, count, slug, empty } from './core.js';
 
 const percent = (value, max) => max > 0 ? Math.min(100, (value / max) * 100) : 0;
 
@@ -18,7 +18,7 @@ export function bars(items, unit) {
   return el('ul', { class: 'bars' }, items.map((i) => el('li', { title: i.note || null },
     el('span', { class: 'bar-label' }, i.label),
     track(i.value, max),
-    el('span', { class: 'bar-value' }, number(i.value) + ' ' + unit))));
+    el('span', { class: 'bar-value' }, count(i.value, unit)))));
 }
 
 // Used / limit. A limit of 0 means none, so no track is drawn.
@@ -104,26 +104,39 @@ export function drawFlow(source, title) {
   const levels = [];
   nodes.forEach((n) => (levels[n.level] = levels[n.level] || []).push(n));
   const widest = Math.max(...levels.filter(Boolean).map((l) => l.length));
-  const W = Math.max(720, widest * 190), H = levels.length * 96;
+  const W = Math.max(720, widest * 230), H = levels.length * 96;
   levels.forEach((row, i) => row.forEach((n, j) => {
     n.x = (W / (row.length + 1)) * (j + 1); n.y = 34 + i * 96;
+    n.w = Math.max(96, n.label.length * 7 + 24);
   }));
   const svg = sv('svg', { class: 'flow', viewBox: '0 0 ' + W + ' ' + H, width: W, height: H,
     role: 'img', 'aria-label': title + '. ' + edges.map((e) => e.a.label + ' to ' + e.b.label).join(', ') });
   const labels = [];
+  let lane = 0;
   for (const e of edges) {
     const back = e.b.y <= e.a.y;
-    const mx = (e.a.x + e.b.x) / 2 + (back ? 130 : 0), my = (e.a.y + e.b.y) / 2;
-    const from = [e.a.x, e.a.y + (back ? 0 : 20)], to = [e.b.x, e.b.y - (back ? 0 : 20)];
-    svg.append(sv('path', { class: 'edge' + (back ? ' over' : ''), d: 'M' + from + ' Q' + [mx, my] + ' ' + to }),
-      sv('circle', { class: 'tip', cx: to[0], cy: to[1], r: 3.5 }));
-    if (e.label) labels.push(sv('text', { class: 'edge-label', 'text-anchor': 'middle',
-      x: (e.a.x + e.b.x) / 2 + (back ? 65 : 0), y: my + 4 }, e.label));
+    let d, tip, at;
+    if (back || e.b.level - e.a.level > 1) {
+      // Loops and level-skipping edges run down the right side, clear of the boxes in between.
+      const top = Math.min(e.a.y, e.b.y), bottom = Math.max(e.a.y, e.b.y);
+      const rail = Math.max(...[...nodes.values()].filter((n) => n.y >= top && n.y <= bottom)
+        .map((n) => n.x + n.w / 2)) + 60 + 34 * (lane++ % 3);
+      const from = [e.a.x + e.a.w / 2, e.a.y];
+      tip = [e.b.x + e.b.w / 2, e.b.y];
+      d = 'M' + from + ' C' + [rail, e.a.y] + ' ' + [rail, e.b.y] + ' ' + tip;
+      at = [(from[0] + tip[0]) / 8 + rail * 0.75, (e.a.y + e.b.y) / 2];
+    } else {
+      tip = [e.b.x, e.b.y - 20];
+      d = 'M' + [e.a.x, e.a.y + 20] + ' L' + tip;
+      at = [(e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2];
+    }
+    svg.append(sv('path', { class: 'edge' + (back ? ' back' : ''), d }),
+      sv('circle', { class: 'tip', cx: tip[0], cy: tip[1], r: 3.5 }));
+    if (e.label) labels.push(sv('text', { class: 'edge-label', 'text-anchor': 'middle', x: at[0], y: at[1] + 4 }, e.label));
   }
   svg.append(...labels);
   nodes.forEach((n) => {
-    const w = Math.max(96, n.label.length * 7 + 24);
-    svg.append(sv('g', { class: 'box' }, sv('rect', { x: n.x - w / 2, y: n.y - 20, width: w, height: 40, rx: 10 }),
+    svg.append(sv('g', { class: 'box' }, sv('rect', { x: n.x - n.w / 2, y: n.y - 20, width: n.w, height: 40, rx: 10 }),
       sv('text', { x: n.x, y: n.y + 4, 'text-anchor': 'middle' }, n.label)));
   });
   return svg;

@@ -5,6 +5,20 @@ and an observability dashboard. Python 3.9+, standard library only, no build ste
 
 Agents: Muse, Hermes, Claude Code, Gemini, DeepSeek, Codex, Grok, OpenRouter.
 
+## Screenshots
+
+Captured from a local run with sample tasks and dummy keys, not real usage.
+
+| Overview | Mesh |
+| --- | --- |
+| ![Overview page](docs/screenshots/overview.png) | ![Mesh graph](docs/screenshots/mesh.png) |
+
+| Observability | Setup wizard |
+| --- | --- |
+| ![Observability dashboard](docs/screenshots/dashboard.png) | ![Setup wizard](docs/screenshots/setup.png) |
+
+![Diagrams page](docs/screenshots/diagrams.png)
+
 ## Quick start
 
 ```sh
@@ -18,6 +32,12 @@ To stop a detached server, find it with `lsof -i :8769` and `kill` that process 
 
 Settings are saved in `data/config.json`. `config.example.json` shows the format; the wizard
 writes it for you, so copying the example is optional.
+
+Check a hand-edited config with `python3 server.py --check`. Invalid values fall back to
+defaults, show on the Overview page, and the old file is kept as `config.json.bak` before
+the next save. Restart the server after pulling new code.
+
+To find your way around the code, read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What it does and does not do
 
@@ -48,6 +68,8 @@ POST requests need `Content-Type: application/json` and `X-ABOS: 1`.
 ## Security
 
 - Listens on 127.0.0.1 only and checks `Host` and `Origin`.
+- Sends a strict Content Security Policy (no inline script or style, no outside assets),
+  plus no-sniff, no-framing, no-referrer and same-origin headers. No CORS is allowed.
 - Keys are stored in plain text in `data/secrets.json` with mode 600. `data/` is in
   `.gitignore`. The API only ever returns a masked key.
 - There is no user login. Any program running on this machine as any user can call the

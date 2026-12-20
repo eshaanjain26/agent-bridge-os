@@ -17,7 +17,7 @@ export async function mesh() {
       el('section', { class: 'card' },
         meshGraph(m, selected, (id) => { selected = id; refresh(); }),
         el('ul', { class: 'legend' },
-          [['k-idle', 'Idle'], ['k-busy', 'Busy (solid amber link)'], ['k-unset', 'Not set up'],
+          [['k-idle', 'Idle'], ['k-busy', 'Busy (moving amber link)'], ['k-unset', 'Not set up'],
            ['k-off', 'Disabled'], ['k-over', 'Failover (dashed red)']].map(([cls, text]) =>
             el('li', {}, el('span', { class: 'key ' + cls, 'aria-hidden': 'true' }), text)))),
       el('aside', { class: 'card', 'aria-live': 'polite' }, node

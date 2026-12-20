@@ -73,7 +73,8 @@ def metrics(store):
         vendor = providers.BY_ID[task["agent"]]["vendor"]
         model = task["model"] or config["agents"][task["agent"]]["model"] or "unspecified"
         row = split.setdefault((vendor, model), {"vendor": vendor, "model": model,
-                                                  "tasks": 0, "tokens": 0})
+                                                  "tasks": 0, "tokens": 0, "reported": 0})
+        row["reported"] += task["usage"]["source"] != "unavailable"
         row["tasks"] += 1
         row["tokens"] += total_tokens(task)
     events = {kind: 0 for kind in ERROR_KINDS}

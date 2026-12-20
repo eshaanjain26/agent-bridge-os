@@ -61,6 +61,8 @@ export function act(fn) {
 
 export const when = (ts) => ts ? new Date(ts * 1000).toLocaleString() : '';
 export const number = (n) => Number(n).toLocaleString();
+// count(1, 'tasks') -> '1 task'. Pass the plural.
+export const count = (n, plural) => number(n) + ' ' + (n === 1 ? plural.replace(/ies$/, 'y').replace(/s$/, '') : plural);
 export const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-');
 export const pill = (text) => el('span', { class: 'pill ' + slug(text) }, String(text));
 

@@ -50,7 +50,7 @@ class AppTest(unittest.TestCase):
             self.assertEqual(self.call("/api/agents/" + agent, {"enabled": True})[0], 200)
 
     def test_pages_and_read_apis(self):
-        for path in list(server.PAGES) + ["/app.js", "/style.css", "/api/health", "/api/agents",
+        for path in list(server.PAGES) + list(server.FILES) + ["/api/health", "/api/agents",
                                           "/api/tasks", "/api/metrics", "/api/mesh", "/api/audit",
                                           "/api/config", "/api/diagrams", "/api/external"]:
             self.assertEqual(self.call(path)[0], 200, path)
@@ -121,6 +121,7 @@ class AppTest(unittest.TestCase):
                          ["created", "leased", "timeout", "failover", "leased", "completed"])
         metrics = self.call("/api/metrics")[1]
         self.assertEqual(metrics["usage"]["measured"], {"tasks": 1, "tokens": 15})
+        self.assertEqual(metrics["split"][0]["reported"], 1)
         self.assertEqual(metrics["events"]["timeout"], 1)
 
     def test_attempt_limit_and_claim_limits(self):
