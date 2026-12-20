@@ -16,6 +16,7 @@ class Store:
         os.chmod(self.dir, 0o700)
         self.lock = threading.RLock()
         self._last_hash = self._read_last_hash()
+        self.on_tasks = None  # called after every task save, see server.make_server
 
     def path(self, name):
         return os.path.join(self.dir, name)
@@ -81,6 +82,8 @@ class Store:
     def save_tasks(self, tasks):
         with self.lock:
             self._write("tasks.json", tasks)
+            if self.on_tasks:
+                self.on_tasks(tasks)
 
     # audit log: append only, each row chained to the previous one by hash
     def _read_last_hash(self):

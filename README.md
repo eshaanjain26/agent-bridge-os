@@ -56,14 +56,22 @@ POST requests need `Content-Type: application/json` and `X-ABOS: 1`.
 
 | Call | Body |
 | --- | --- |
-| `POST /api/tasks` | `title`, `agent`, optional `fallbacks`, `lease_seconds`, `max_attempts` |
-| `POST /api/claim` | `agent`. Returns the task and `lease.id`, or `task: null` |
+| `POST /api/tasks` | `title`, `agent`, optional `brief`, `fallbacks`, `lease_seconds`, `max_attempts` |
+| `POST /api/claim` | `agent`. Returns the task, `lease.id` and a `context` pack, or `task: null` |
+| `POST /api/tasks/{id}/checkpoint` | `lease_id`, `summary`, optional `next` |
 | `POST /api/tasks/{id}/heartbeat` | `lease_id` |
 | `POST /api/tasks/{id}/complete` | `lease_id`, optional `model`, `usage` |
 | `POST /api/tasks/{id}/fail` | `lease_id`, `error` |
 
 `usage` is `{"input_tokens", "output_tokens"}` (measured) or `{"input_chars", "output_chars"}`
 (estimate, characters / 4). Without it, usage is unavailable.
+
+## Shared context pool
+
+Agents share what they know through an Obsidian-compatible markdown vault: linked
+notes for tasks, agents, decisions, artifacts, lessons and checkpoints, searched by
+keyword, tag or graph neighbour, and packed into a short brief per task. The Context
+page shows the graph and previews each pack. See [docs/CONTEXT-POOL.md](docs/CONTEXT-POOL.md).
 
 ## Security
 
@@ -74,7 +82,8 @@ POST requests need `Content-Type: application/json` and `X-ABOS: 1`.
   `.gitignore`. The API only ever returns a masked key.
 - There is no user login. Any program running on this machine as any user can call the
   API, including changing settings or deleting keys. Do not expose the port.
-- Task titles and error text are stored as given. Do not put secrets in them.
+- Task titles, briefs and error text are stored as given in `data/`. The vault redacts
+  key-shaped strings, but do not put secrets in them.
 - The audit log is hash chained, which shows accidental or casual edits. It is not proof
   against someone who can rewrite the whole file.
 

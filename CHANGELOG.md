@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 - 2026-12-20
+
+### Added
+- Shared context pool: an Obsidian-compatible markdown vault with task, agent, decision,
+  artifact, lesson and checkpoint notes (`abos/vault.py`, `docs/CONTEXT-POOL.md`).
+- Token-budgeted context packs per task, returned with `POST /api/claim`.
+- Search by keyword, tag, type and graph neighbour. Results carry their sources.
+- Checkpoint and resume, and a lessons log for errors and lease timeouts.
+- Secret redaction on everything written to or read from the vault.
+- Context page with a graph view and pack preview. Command line: `python3 -m abos.vault`.
+- Optional `brief` on tasks.
+
 ## 0.2.0 - 2026-12-20
 
 ### Added

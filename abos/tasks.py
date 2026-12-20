@@ -32,7 +32,8 @@ class Tasks:
     def __init__(self, store):
         self.store = store
 
-    def create(self, title, agent, fallbacks=None, lease_seconds=None, max_attempts=None, demo=False):
+    def create(self, title, agent, fallbacks=None, lease_seconds=None, max_attempts=None, demo=False,
+               brief=""):
         title = str(title or "").strip()[:200]
         if not title:
             raise TaskError("Title is required.")
@@ -52,7 +53,7 @@ class Tasks:
                     "usage": {"source": "unavailable"}, "model": "", "demo": bool(demo),
                     "lease_seconds": _limit("lease_seconds", lease_seconds, cfg),
                     "max_attempts": _limit("max_attempts", max_attempts, cfg),
-                    "events": []}
+                    "events": [], "brief": str(brief or "").strip()[:4000]}
             _event(task, "created", agent)
             tasks = self.store.tasks()
             tasks[task_id] = task

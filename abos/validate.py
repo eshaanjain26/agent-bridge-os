@@ -90,4 +90,8 @@ def clean_config(raw):
     if not isinstance(folder, str):
         problems.append("bridge_jobs_dir must be text.")
         folder = ""
-    return {"agents": agents, "bridge_jobs_dir": folder}, problems
+    vault = raw.get("vault_dir", "")
+    if not isinstance(vault, str):
+        problems.append("vault_dir must be text.")
+        vault = ""
+    return {"agents": agents, "bridge_jobs_dir": folder, "vault_dir": vault}, problems

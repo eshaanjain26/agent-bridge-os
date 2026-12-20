@@ -5,19 +5,20 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import providers, validate, views
+from . import providers, validate, vault as context_pool, views
 from .store import ROOT, Store
 from .tasks import TaskError, Tasks
 
 STATIC = os.path.join(ROOT, "static")
 DIAGRAMS = os.path.join(ROOT, "docs", "diagrams")
-PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams")
+PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context")
 # Static files are an explicit allow list, so a request path is never turned into a file path.
 FILES = {"/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 FILES.update({"/js/%s.js" % name: ("js/%s.js" % name, "text/javascript")
               for name in ("app", "core", "charts", "overview", "setup", "mesh",
-                           "dashboard", "diagrams")})
+                           "dashboard", "diagrams", "context")})
 MAX_BODY = 64 * 1024
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
@@ -120,6 +121,32 @@ def key_action(store, agent_id, action, body):
             "masked": providers.mask(key), "ratelimits": limits}
 
 
+def vault_get(vault, tasks_data, path, query):
+    """Read routes under /api/vault/."""
+    args = {k: v[0] for k, v in parse_qs(query).items()}
+    vault.sync(tasks_data)
+    if path == "/api/vault/graph":
+        return vault.graph()
+    if path == "/api/vault/search":
+        try:
+            depth, limit = int(args.get("depth", 1)), int(args.get("limit", 20))
+        except ValueError:
+            raise ApiError(400, "depth and limit must be whole numbers.")
+        return vault.search(args.get("q", ""), args.get("tag", ""), args.get("type", ""),
+                            args.get("near", ""), depth, limit)
+    match = re.match(r"^/api/vault/(note|pack)/([^/]+)$", path)
+    if match:
+        kind, note_id = match.group(1), unquote(match.group(2))
+        note = vault.get(note_id)
+        if not note:
+            raise ApiError(404, "Unknown note.")
+        if kind == "pack":
+            return vault.pack(note_id, args.get("budget", context_pool.DEFAULT_BUDGET))
+        return {k: note[k] for k in ("id", "type", "title", "tags", "sources", "links", "path",
+                                     "body", "updated")}
+    raise ApiError(404, "Not found.")
+
+
 def diagrams():
     result = []
     for name in sorted(os.listdir(DIAGRAMS)):
@@ -168,6 +195,8 @@ class Handler(BaseHTTPRequestHandler):
             method(path)
         except ApiError as error:
             self._send(error.status, {"error": str(error)})
+        except context_pool.VaultError as error:
+            self._send(400, {"error": str(error)})
         except TaskError as error:
             self._send(409, {"error": str(error)})
         except Exception as error:
@@ -212,6 +241,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, diagrams())
         if path == "/api/external":
             return self._send(200, views.external(store))
+        if path.startswith("/api/vault/"):
+            query = urlsplit(self.path).query
+            return self._send(200, vault_get(self.server.vault, store.tasks(), path, query))
         raise ApiError(404, "Not found.")
 
     def _body(self):
@@ -244,11 +276,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, key_action(store, match.group(1), match.group(2) or "set", body))
         if path == "/api/tasks":
             task = tasks.create(body.get("title"), body.get("agent"), body.get("fallbacks"),
-                                body.get("lease_seconds"), body.get("max_attempts"))
+                                body.get("lease_seconds"), body.get("max_attempts"),
+                                brief=body.get("brief", ""))
             return self._send(201, _public(task))
         if path == "/api/claim":
             # the only response that carries a lease id
-            return self._send(200, {"task": tasks.claim(body.get("agent"))})
+            task = tasks.claim(body.get("agent"))
+            reply = {"task": task}
+            if task:
+                # a claim must succeed even if the vault cannot be read
+                try:
+                    reply["context"] = self.server.vault.pack(task["id"])
+                except Exception as error:
+                    reply["context_error"] = type(error).__name__
+            return self._send(200, reply)
         match = re.match(r"^/api/tasks/([\w-]+)/(heartbeat|complete|fail)$", path)
         if match:
             task_id, action = match.groups()
@@ -260,6 +301,18 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 task = tasks.fail(task_id, lease, body.get("error", ""))
             return self._send(200, _public(task))
+        match = re.match(r"^/api/tasks/([\w-]+)/checkpoint$", path)
+        if match:
+            # saving progress also renews the lease, and needs the current one
+            task = tasks.heartbeat(match.group(1), body.get("lease_id"))
+            return self._send(200, self.server.vault.checkpoint(
+                task["id"], task["agent"], body.get("summary"), body.get("next", "")))
+        if path == "/api/vault/notes":
+            made = self.server.vault.add(
+                body.get("type"), body.get("title"), body.get("body", ""), body.get("tags"),
+                body.get("links"), body.get("sources"), body.get("id"))
+            store.audit("vault.note", note=made["id"])
+            return self._send(201, made)
         if path == "/api/demo":
             return self._send(200, _public(tasks.demo()))
         if path == "/api/demo/clear":
@@ -293,6 +346,16 @@ def make_server(port, data_dir=None):
     server.daemon_threads = True
     server.store = Store(data_dir)
     server.tasks = Tasks(server.store)
+    server.vault = context_pool.for_store(server.store)
+
+    def mirror(tasks):
+        try:
+            server.vault.sync(tasks)
+        except Exception as error:  # task state is already saved; never fail it over a note
+            print("vault sync failed:", type(error).__name__, flush=True)
+
+    server.store.on_tasks = mirror
+    mirror(server.store.tasks())
     return server
 
 

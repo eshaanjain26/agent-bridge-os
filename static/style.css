@@ -171,6 +171,22 @@ svg .edge.back { stroke: #7c83c4; stroke-dasharray: 5 4; }
 svg .tip { fill: #6b7390; }
 svg .edge-label { fill: var(--mute); font-size: 11px; stroke: #fff; stroke-width: 4; paint-order: stroke; }
 
+/* pages: context */
+.t-task { --dot: #4f46e5; } .t-agent { --dot: #0f7049; } .t-decision { --dot: #8a5300; }
+.t-artifact { --dot: #0369a1; } .t-lesson { --dot: #b42318; } .t-checkpoint { --dot: #7e22ce; }
+.t-note { --dot: #8890a6; }
+.legend .key[class*="t-"] { border-color: var(--dot); background: var(--dot); }
+svg.vault { display: block; width: 100%; height: auto; }
+svg .link-line { stroke: #cbd0df; stroke-width: 1; }
+svg .link-line.near { stroke: var(--accent); stroke-width: 2; }
+svg .dot { cursor: pointer; }
+svg .dot circle { fill: var(--dot); stroke: #fff; stroke-width: 2; }
+svg .dot.selected circle, svg .dot:focus-visible circle { stroke: var(--ink); stroke-width: 4; }
+svg .dot:focus { outline: none; }
+pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflow-y: auto; }
+button.as-link { border: 0; padding: 0; background: none; color: var(--accent-ink); text-decoration: underline;
+  text-align: left; }
+
 /* responsive */
 @media (max-width: 800px) {
   .split { grid-template-columns: minmax(0, 1fr); }
