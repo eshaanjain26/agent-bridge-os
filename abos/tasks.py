@@ -140,6 +140,71 @@ class Tasks:
             self.store.save_tasks(tasks)
             return task
 
+    # operator commands, see command.py
+    def _open(self, tasks, task_id):
+        task = tasks.get(task_id)
+        if not task or task["status"] not in ACTIVE:
+            raise TaskError("Task is not open.")
+        return task
+
+    def abort(self, task_id):
+        """Final: no retry or failover. A worker holding the lease is refused from now on."""
+        with self.store.lock:
+            self.sweep()
+            tasks = self.store.tasks()
+            task = self._open(tasks, task_id)
+            task["status"] = "aborted"
+            task["finished"] = time.time()
+            task["lease"] = None
+            _event(task, "aborted", task["agent"], "by command")
+            self.store.save_tasks(tasks)
+            self.store.audit("task.aborted", task=task_id, agent=task["agent"])
+            return task
+
+    def modify(self, task_id, title=None, brief=None, agent=None):
+        """Change what is to be done. A running attempt is stopped and not counted."""
+        with self.store.lock:
+            self.sweep()
+            tasks = self.store.tasks()
+            task = self._open(tasks, task_id)
+            changed = []
+            if title is not None:
+                title = str(title).strip()[:200]
+                if not title:
+                    raise TaskError("Title is required.")
+                task["title"], changed = title, changed + ["title"]
+            if brief is not None:
+                task["brief"], changed = str(brief).strip()[:4000], changed + ["brief"]
+            if agent is not None:
+                if not validate.is_agent(agent):
+                    raise TaskError("Unknown agent.")
+                if not self.store.config()["agents"][agent]["enabled"]:
+                    raise TaskError("Agent is disabled.")
+                task["agent"], changed = agent, changed + ["agent"]
+            if not changed:
+                raise TaskError("Nothing to change.")
+            if task["status"] == "leased":
+                task["status"], task["lease"] = "queued", None
+                task["attempts"] -= 1
+            _event(task, "modified", task["agent"], "changed: " + ", ".join(changed))
+            self.store.save_tasks(tasks)
+            self.store.audit("task.modified", task=task_id, agent=task["agent"])
+            return task
+
+    def add_update(self, task_id, note):
+        """Extra instruction that does not interrupt. Workers see it on claim and heartbeat."""
+        with self.store.lock:
+            self.sweep()
+            tasks = self.store.tasks()
+            task = self._open(tasks, task_id)
+            note = str(note or "").strip()[:600]
+            if not note:
+                raise TaskError("Update text is required.")
+            task["updates"] = (task.get("updates", []) + [{"ts": time.time(), "text": note}])[-20:]
+            _event(task, "update", task["agent"], note[:300])
+            self.store.save_tasks(tasks)
+            return task
+
     def _next_agent(self, task, config):
         for agent in task["fallbacks"]:
             if agent not in task["tried"] and (task["demo"] or config["agents"][agent]["enabled"]):

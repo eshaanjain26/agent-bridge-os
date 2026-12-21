@@ -67,6 +67,16 @@ POST requests need `Content-Type: application/json` and `X-ABOS: 1`.
 `usage` is `{"input_tokens", "output_tokens"}` (measured) or `{"input_chars", "output_chars"}`
 (estimate, characters / 4). Without it, usage is unavailable.
 
+## Commands by chat or voice
+
+The Command page takes `abort <task>`, `modify <task> to <title>`, `brief <task>: <text>`,
+`reassign <task> to <agent>`, `update <task>: <note>` and `status`. A change is previewed
+and needs Confirm. Abort, modify and reassign take the lease away, so the worker's next
+report gets 409. A process that is already running is not killed. Updates appear in the
+task's `updates` list on claim and heartbeat. The orchestrator polls
+`GET /api/orchestrator?after=<seq>`. These commands cover server tasks, not bridgeq jobs.
+Voice uses the browser's speech recognition, which may send audio to the browser vendor.
+
 ## Shared context pool
 
 Agents share what they know through an Obsidian-compatible markdown vault: linked

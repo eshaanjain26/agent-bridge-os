@@ -6,10 +6,11 @@ import { mesh } from './mesh.js';
 import { dashboard } from './dashboard.js';
 import { diagrams } from './diagrams.js';
 import { context } from './context.js';
+import { command } from './command.js';
 
 const PAGES = { '/': overview, '/setup': setup, '/mesh': mesh, '/dashboard': dashboard, '/diagrams': diagrams,
-  '/context': context };
-const LIVE = ['/', '/mesh', '/dashboard'];
+  '/context': context, '/command': command };
+const LIVE = ['/', '/mesh', '/dashboard', '/command'];
 const main = document.getElementById('main');
 let latest = 0; // only the newest render may touch the page
 

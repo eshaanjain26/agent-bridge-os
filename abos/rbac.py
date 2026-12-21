@@ -105,6 +105,6 @@ def permission_for(method, path):
     if path == "/api/claim" or re.match(r"^/api/tasks/[\w-]+/(heartbeat|complete|fail|checkpoint)$",
                                         path):
         return "work"
-    if path in ("/api/tasks", "/api/vault/notes", "/api/demo", "/api/demo/clear"):
+    if path in ("/api/tasks", "/api/vault/notes", "/api/demo", "/api/demo/clear", "/api/command"):
         return "submit"
     return "admin"

@@ -47,7 +47,7 @@ def health(store):
     rows = agents(store)
     tasks = [t for t in store.tasks().values() if not t["demo"]]
     counts = {s: sum(1 for t in tasks if t["status"] == s)
-              for s in ("queued", "leased", "done", "failed")}
+              for s in ("queued", "leased", "done", "failed", "aborted")}
     not_ready = [a["id"] for a in rows if a["enabled"] and not a["ready"]]
     intact = store.audit_intact()
     problems = store.config_problems()

@@ -7,18 +7,18 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import providers, rbac, validate, vault as context_pool, views
+from . import command, providers, rbac, validate, vault as context_pool, views
 from .store import ROOT, Store
 from .tasks import TaskError, Tasks
 
 STATIC = os.path.join(ROOT, "static")
 DIAGRAMS = os.path.join(ROOT, "docs", "diagrams")
-PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context")
+PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context", "/command")
 # Static files are an explicit allow list, so a request path is never turned into a file path.
 FILES = {"/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 FILES.update({"/js/%s.js" % name: ("js/%s.js" % name, "text/javascript")
               for name in ("app", "core", "charts", "overview", "setup", "mesh",
-                           "dashboard", "diagrams", "context")})
+                           "dashboard", "diagrams", "context", "command")})
 MAX_BODY = 64 * 1024
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
@@ -27,7 +27,7 @@ SECURITY_HEADERS = (
     ("Referrer-Policy", "no-referrer"),
     ("Cross-Origin-Opener-Policy", "same-origin"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
-    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    ("Permissions-Policy", "camera=(), microphone=(self), geolocation=()"),
     ("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; "
                                 "form-action 'self'; frame-ancestors 'none'"),
 )
@@ -196,6 +196,8 @@ class Handler(BaseHTTPRequestHandler):
             method(path)
         except ApiError as error:
             self._send(error.status, {"error": str(error)})
+        except command.CommandError as error:
+            self._send(400, {"error": str(error)})
         except context_pool.VaultError as error:
             self._send(400, {"error": str(error)})
         except TaskError as error:
@@ -213,6 +215,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(401, "A valid access token is required.")
         if not rbac.allows(who[1], rbac.permission_for(self.command, path)):
             raise ApiError(403, "Your role does not allow this.")
+        self.actor = who[0]
 
     def do_GET(self):
         self._handle(self._get)
@@ -247,6 +250,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/audit":
             return self._send(200, {"intact": store.audit_intact(),
                                     "rows": store.audit_rows()[-100:][::-1]})
+        if path == "/api/orchestrator":
+            after = parse_qs(urlsplit(self.path).query).get("after", ["0"])[0]
+            if not after.isdigit():
+                raise ApiError(400, "after must be a whole number.")
+            return self._send(200, command.notices(store, int(after)))
         if path == "/api/config":
             return self._send(200, store.config())
         if path == "/api/diagrams":
@@ -291,6 +299,9 @@ class Handler(BaseHTTPRequestHandler):
                                 body.get("lease_seconds"), body.get("max_attempts"),
                                 brief=body.get("brief", ""))
             return self._send(201, _public(task))
+        if path == "/api/command":
+            return self._send(200, command.run(store, tasks, self.server.vault.clean, body,
+                                               getattr(self, "actor", "")))
         if path == "/api/claim":
             # the only response that carries a lease id
             task = tasks.claim(body.get("agent"))

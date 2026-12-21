@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Command page: abort, modify, update and status by chat or voice, with a confirm step.
+- `aborted` task status and an orchestrator feed at `GET /api/orchestrator`.
+- `Permissions-Policy` now allows the microphone for this page's own origin.
+
 ## 0.4.0 - 2026-12-20
 
 ### Added

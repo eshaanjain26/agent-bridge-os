@@ -83,7 +83,7 @@ label { display: block; font-size: 13px; color: var(--mute); margin: 10px 0 4px;
 .ok, .idle, .done, .valid, .measured, .current, .completed { --tone: var(--ok); --tone-bg: var(--ok-soft); }
 .busy, .leased, .queued, .estimate, .due, .timeout, .retry, .failover, .not-set-up {
   --tone: var(--warn); --tone-bg: var(--warn-soft); }
-.degraded, .failed, .invalid, .error, .offline { --tone: var(--bad); --tone-bg: var(--bad-soft); }
+.degraded, .failed, .aborted, .invalid, .error, .offline { --tone: var(--bad); --tone-bg: var(--bad-soft); }
 .pill { color: var(--tone, var(--mute)); background: var(--tone-bg, #eef0f5); }
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -186,6 +186,14 @@ svg .dot:focus { outline: none; }
 pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflow-y: auto; }
 button.as-link { border: 0; padding: 0; background: none; color: var(--accent-ink); text-decoration: underline;
   text-align: left; }
+
+/* pages: command */
+.chat { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px;
+  max-height: 360px; overflow-y: auto; }
+.chat li { max-width: 85%; padding: 8px 13px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg); align-self: flex-start; }
+.chat li.you { background: var(--accent-soft); align-self: flex-end; }
+#command-text { flex: 1 1 280px; }
 
 /* responsive */
 @media (max-width: 800px) {

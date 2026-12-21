@@ -8,6 +8,7 @@ No framework and no build step. Edit a file, restart `server.py`, reload the pag
 | --- | --- |
 | `server.py` | Routes, request guards, security headers, key actions |
 | `tasks.py` | Task lifecycle, leases, failover, usage accounting |
+| `command.py` | Chat and voice command parsing, orchestrator feed |
 | `views.py` | Read models: what each GET endpoint returns |
 | `store.py` | JSON files and the hash chained audit log |
 | `validate.py` | Every config rule and limit bound |
