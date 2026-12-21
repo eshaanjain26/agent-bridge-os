@@ -8,6 +8,8 @@ deliver() can see it, and a task is marked acked only after the upstream ack
 succeeded. Delivery is therefore at least once: the ack must tolerate repeats.
 """
 import json
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from .queue import Queue
@@ -22,7 +24,7 @@ AGENT = "hermes"
 SAFE_KINDS = {"gmail_search", "gmail_read",
               "dev", "research", "draft", "review", "analysis"}   # last five: orchestrator kinds
 FINAL = ("done", "dead")
-CLAIM_TTL_S = 300      # a delivery claim older than this is a crashed deliverer
+CLAIM_TTL_S = 300      # a claim not renewed for this long is a crashed deliverer
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingress(
@@ -213,6 +215,34 @@ class Ingress:
                         " WHERE task_id=? AND claim_finished_at IS ? AND claim_at IS ?",
                         (task_id, finished_at, claim_at))
 
+    @contextmanager
+    def _renewing(self, task_id, finished_at, claim):
+        """Keep our claim fresh while a send runs. claim[0] follows claim_at."""
+        stop = threading.Event()
+
+        def beat():
+            while not stop.wait(CLAIM_TTL_S / 3):
+                try:
+                    with self._queue._tx() as con:
+                        now = self._queue.clock()
+                        held = con.execute(
+                            "UPDATE ingress SET claim_at=? WHERE task_id=? AND"
+                            " claim_finished_at IS ? AND claim_at IS ?",
+                            (now, task_id, finished_at, claim[0])).rowcount
+                except Exception:        # database busy: try again next beat
+                    continue
+                if not held:             # acked, or taken over
+                    return
+                claim[0] = now
+
+        thread = threading.Thread(target=beat, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+
     def deliver(self, task_id, send_ack):
         """Ack one finished task upstream, from the stored result.
 
@@ -223,7 +253,9 @@ class Ingress:
         repeats of that key as one. A new finish gets a new key and does not wait
         for a claim on an older one. Returns True once acked. Flag off: does nothing.
         Safe with several deliverers: one claims the finish, the others get
-        False without sending. A claim left by a crash expires after CLAIM_TTL_S.
+        False without sending. The claim is renewed while send_ack runs, so a slow
+        send is not taken over; a claim left by a crash expires after CLAIM_TTL_S.
+        send_ack needs its own timeout: one that hangs holds the claim.
         If the job finished again meanwhile, this ack is not recorded (False).
         A finish older than one upstream already accepted is never sent. A send
         already in flight cannot be recalled, so upstream must also drop a key
@@ -236,17 +268,19 @@ class Ingress:
             return False
         if record == "acked":
             return True
-        claim_at = record.pop("claim_at")
+        claim, finished_at = [record.pop("claim_at")], record["finished_at"]
         try:
-            if send_ack(record) is False:
-                self._release(task_id, record["finished_at"], claim_at)
-                return False
+            with self._renewing(task_id, finished_at, claim):
+                accepted = send_ack(record) is not False
         except BaseException:
-            self._release(task_id, record["finished_at"], claim_at)
+            self._release(task_id, finished_at, claim[0])
             raise
+        if not accepted:
+            self._release(task_id, finished_at, claim[0])
+            return False
         with self._queue._tx() as con:
             # Upstream has it, even if the job finished again: remember the newest.
             con.execute("UPDATE ingress SET accepted_finished_at="
                         "MAX(COALESCE(accepted_finished_at,0),?) WHERE task_id=?",
-                        (record["finished_at"], task_id))
-            return self._ack(con, task_id, record["finished_at"])
+                        (finished_at, task_id))
+            return self._ack(con, task_id, finished_at)

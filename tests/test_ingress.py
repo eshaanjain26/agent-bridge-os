@@ -7,6 +7,7 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -185,6 +186,21 @@ class IngressTest(unittest.TestCase):
         self.assertEqual(results, [True])
         self.assertEqual(len(sent), 1)
         self.assertTrue(Ingress(ON, self.db).deliver("t-1", self.fail))   # already acked
+
+    def test_send_slower_than_the_claim_ttl_is_not_taken_over(self):
+        self.ingress.submit(task())
+        self.run_job()
+        sent, others = [], []
+
+        def slow(record):
+            sent.append(record["ack_key"])
+            time.sleep(1.5)                                   # well past the TTL
+            others.append(Ingress(ON, self.db).deliver("t-1", sent.append))
+
+        with mock.patch("bridgeq.ingress.CLAIM_TTL_S", 0.6):
+            self.assertTrue(self.ingress.deliver("t-1", slow))
+        self.assertEqual(others, [False])
+        self.assertEqual(len(sent), 1)
 
     def test_failed_send_clears_the_claim(self):
         self.ingress.submit(task())
