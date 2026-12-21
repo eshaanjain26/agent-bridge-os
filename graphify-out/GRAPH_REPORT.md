@@ -1,17 +1,17 @@
 # Graph Report - agent-bridge-os  (2026-12-21)
 
 ## Corpus Check
-- 59 files · ~41,145 words
+- 61 files · ~41,608 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 10 file(s) not represented in the graph (top: .mmd 7, (none) 3)
 
 ## Summary
-- 329 nodes · 639 edges · 11 communities (9 shown, 2 thin omitted)
+- 350 nodes · 680 edges · 12 communities (10 shown, 2 thin omitted)
 - Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 11 edges (avg confidence: 0.87)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `21c0705c`
+- Built from commit: `31b9c39e`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -27,18 +27,19 @@
 - Changelog
 - PollerTest
 - Handler
+- agent_metrics
 
 ## God Nodes (most connected - your core abstractions)
 1. `Vault` - 26 edges
 2. `Tasks` - 20 edges
 3. `CommandTest` - 15 edges
-4. `PollerTest` - 14 edges
-5. `Handler` - 14 edges
-6. `TaskError` - 14 edges
+4. `Handler` - 14 edges
+5. `TaskError` - 14 edges
+6. `PollerTest` - 14 edges
 7. `_event()` - 13 edges
-8. `ApiError` - 12 edges
-9. `dashboard()` - 12 edges
-10. `FeedPoller` - 11 edges
+8. `agent_metrics()` - 12 edges
+9. `ApiError` - 12 edges
+10. `dashboard()` - 12 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `PollerTest` --uses--> `FeedPoller`  [INFERRED]
@@ -55,7 +56,7 @@
 ## Import Cycles
 - None detected.
 
-## Communities (11 total, 2 thin omitted)
+## Communities (12 total, 2 thin omitted)
 
 ### Community 0 - "dashboard.js"
 Cohesion: 0.05
@@ -70,7 +71,7 @@ Cohesion: 0.09
 Nodes (13): http_fetch(), diagrams(), make_server(), _public(), serve(), vault_get(), tokens_today(), total_tokens() (+5 more)
 
 ### Community 3 - "Tasks"
-Cohesion: 0.14
+Cohesion: 0.13
 Nodes (6): _event(), _int(), _limit(), normalise_usage(), TaskError, Tasks
 
 ### Community 4 - "rbac.py"
@@ -93,6 +94,10 @@ Nodes (12): 0.1.0, 0.2.0 - 2026-12-20, 0.3.0 - 2026-12-20, 0.4.0 - 2026-12-20, A
 Cohesion: 0.18
 Nodes (5): _agent(), ApiError, Handler, key_action(), update_agent()
 
+### Community 11 - "agent_metrics"
+Cohesion: 0.18
+Nodes (8): agent_metrics(), _is_timeout(), leaderboard(), _m(), _na(), _num(), LeaderboardTests, row()
+
 ## Knowledge Gaps
 - **2 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -100,16 +105,16 @@ Nodes (5): _agent(), ApiError, Handler, key_action(), update_agent()
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Tasks` connect `Tasks` to `server.py`?**
-  _High betweenness centrality (0.060) - this node is a cross-community bridge._
+  _High betweenness centrality (0.058) - this node is a cross-community bridge._
 - **Should `dashboard.js` be split into smaller, more focused modules?**
   _Cohesion score 0.05480225988700565 - nodes in this community are weakly interconnected._
-- **Why does `CommandTest` connect `CommandTest` to `rbac.py`, `PollerTest`?**
-  _High betweenness centrality (0.053) - this node is a cross-community bridge._
+- **Why does `CommandTest` connect `CommandTest` to `server.py`, `rbac.py`?**
+  _High betweenness centrality (0.052) - this node is a cross-community bridge._
 - **Should `vault.py` be split into smaller, more focused modules?**
   _Cohesion score 0.07562008469449485 - nodes in this community are weakly interconnected._
 - **Should `server.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.09446693657219973 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.08906882591093117 - nodes in this community are weakly interconnected._
 - **Should `Tasks` be split into smaller, more focused modules?**
-  _Cohesion score 0.1431451612903226 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.12857142857142856 - nodes in this community are weakly interconnected._
 - **Should `rbac.py` be split into smaller, more focused modules?**
   _Cohesion score 0.14761904761904762 - nodes in this community are weakly interconnected._

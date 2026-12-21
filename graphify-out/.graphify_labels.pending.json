@@ -9,5 +9,6 @@
   "7": "CommandTest",
   "8": "Changelog",
   "9": "PollerTest",
-  "10": "Handler"
+  "10": "Handler",
+  "11": "agent_metrics"
 }
