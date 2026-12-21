@@ -101,6 +101,15 @@ old path takes over, run `ingress reconcile`. Tasks under `open` are still queue
 bridgeq and `completed` ones are not acked, so running them again on the old path
 repeats work. Stop the bridgeq workers, then finish or ack those by hand.
 
+Equal-time re-finish fix (bfa6b42), two caveats:
+
+- It is a trigger on `jobs`, `ingress_finish_order`, created when ingress next opens
+  an existing database. With the flag off, `reconcile` and `ack` still do that. It
+  is stored in the database and rollback does not remove it.
+- A job that re-finished before the trigger existed, at exactly the time of an
+  earlier finish handed to upstream, is not repaired. It keeps the old key, so it
+  reads as acked if that finish was acked, and upstream takes a resend for a repeat.
+
 ## Not verified
 
 - The agent commands in `config.example.json` have not been run through bridgeq.
