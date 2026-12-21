@@ -25,6 +25,7 @@ SAFE_KINDS = {"gmail_search", "gmail_read",
               "dev", "research", "draft", "review", "analysis"}   # last five: orchestrator kinds
 FINAL = ("done", "dead")
 CLAIM_TTL_S = 300      # a claim not renewed for this long is a crashed deliverer
+SEND_TIMEOUT_S = 600   # longest deliver() waits for send_ack before giving up
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingress(
@@ -261,6 +262,27 @@ class Ingress:
             stop.set()
             thread.join()
 
+    def _send(self, record, send_ack):
+        """send_ack(record) on its own thread. None = still running at the timeout."""
+        done, out = threading.Event(), []
+
+        def run():
+            try:
+                out.append((send_ack(record) is not False, None))
+            except BaseException as error:
+                out.append((False, error))
+            finally:
+                done.set()
+
+        # A thread cannot be killed: a hung one is left behind, its answer ignored.
+        threading.Thread(target=run, daemon=True).start()
+        if not done.wait(SEND_TIMEOUT_S):
+            return None
+        accepted, error = out[0]
+        if error is not None:
+            raise error
+        return accepted
+
     def deliver(self, task_id, send_ack):
         """Ack one finished task upstream, from the stored result.
 
@@ -273,7 +295,11 @@ class Ingress:
         Safe with several deliverers: one claims the finish, the others get
         False without sending. The claim is renewed while send_ack runs, so a slow
         send is not taken over; a claim left by a crash expires after CLAIM_TTL_S.
-        send_ack needs its own timeout: one that hangs holds the claim.
+        send_ack runs on its own thread. After SEND_TIMEOUT_S deliver() returns
+        False and stops renewing; the claim expires CLAIM_TTL_S after its last
+        renewal and the same ack_key is then sent again. The hung call is not
+        cancelled and may still reach upstream, so send_ack should have its own
+        shorter network timeout.
         If the job finished again meanwhile, this ack is not recorded (False).
         A new finish gets a later time than any already sent, even if the wall
         clock stepped back. A send in flight cannot be recalled, so upstream
@@ -290,10 +316,12 @@ class Ingress:
         claim, finished_at = [record.pop("claim_at")], record["finished_at"]
         try:
             with self._renewing(task_id, finished_at, claim):
-                accepted = send_ack(record) is not False
+                accepted = self._send(dict(record), send_ack)
         except BaseException:
             self._release(task_id, finished_at, claim[0])
             raise
+        if accepted is None:     # may still land, so let the claim expire on its own
+            return False
         if not accepted:
             self._release(task_id, finished_at, claim[0])
             return False

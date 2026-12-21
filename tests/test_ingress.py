@@ -202,6 +202,30 @@ class IngressTest(unittest.TestCase):
         self.assertEqual(others, [False])
         self.assertEqual(len(sent), 1)
 
+    def test_hung_send_times_out_and_is_retried_with_the_same_key(self):
+        self.ingress.submit(task())
+        self.run_job()
+        release, returned, sent = threading.Event(), threading.Event(), []
+        self.addCleanup(release.set)
+
+        def hung(record):
+            sent.append(record["ack_key"])
+            release.wait(10)
+            returned.set()
+
+        with mock.patch("bridgeq.ingress.SEND_TIMEOUT_S", 0.5), \
+                mock.patch("bridgeq.ingress.CLAIM_TTL_S", 0.3):
+            self.assertFalse(self.ingress.deliver("t-1", hung))
+            self.assertFalse(returned.is_set())                       # gave up first
+            self.assertFalse(self.ingress.get("t-1")["acked"])
+            time.sleep(0.6)                                           # renewal stopped
+            self.assertTrue(self.ingress.deliver("t-1", lambda r: sent.append(r["ack_key"])))
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0], sent[1])
+        release.set()                                                 # late return
+        self.assertTrue(returned.wait(5))
+        self.assertTrue(self.ingress.get("t-1")["acked"])
+
     def test_failed_send_clears_the_claim(self):
         self.ingress.submit(task())
         self.run_job()

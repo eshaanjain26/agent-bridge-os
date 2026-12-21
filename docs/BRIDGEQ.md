@@ -84,6 +84,10 @@ marks the task acked only if that succeeds and the job has not finished again.
 A second deliverer gets False without sending. A failed send clears the claim. A
 crash leaves a claim that expires after 300 s, then the ack is sent again with the
 same `record["ack_key"]`, so upstream must treat repeats of that key as one.
+`send_ack` runs on its own thread and `deliver` waits at most 600 s for it. Then it
+returns False and stops renewing the claim, and the same key is sent again after the
+claim expires. The hung call is not cancelled, so give `send_ack` its own shorter
+network timeout.
 
 The key is `<task_id>:<finished_at>`: the same for every resend of one finish, new
 when a requeued job finishes again. A new finish can be sent while an older one is
