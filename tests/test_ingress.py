@@ -230,6 +230,78 @@ class IngressTest(unittest.TestCase):
         self.assertTrue(self.ingress.deliver("t-1", lambda r: sent.append(r["result"])))
         self.assertEqual(sent, ["second"])
 
+    # ---- re-finish while a claim is active ------------------------------
+
+    def fail_job(self):
+        job_id = self.ingress.submit(task())["job_id"]
+        job = self.q.claim("hermes", "w")
+        self.q.fail(job_id, job["lease_token"], "broke", retry=False)
+        return job_id
+
+    def test_refinish_during_active_claim_acks_each_finish_once(self):
+        job_id, sent, inner = self.fail_job(), [], []
+
+        def first(record):
+            sent.append(record["ack_key"])
+            self.q.requeue(job_id)
+            self.run_job("second")
+            # The claim on the old finish is still fresh: it must not block this one.
+            inner.append(Ingress(ON, self.db).deliver(
+                "t-1", lambda r: sent.append(r["ack_key"])))
+
+        self.assertFalse(self.ingress.deliver("t-1", first))    # old finish, not recorded
+        self.assertEqual(inner, [True])
+        self.assertEqual(len(set(sent)), 2)
+        self.assertTrue(self.ingress.get("t-1")["acked"])
+        self.assertEqual(self.ingress.reconcile()["completed"], [])
+        self.assertTrue(self.ingress.deliver("t-1", self.fail))    # no third send
+
+    def test_old_send_failing_keeps_the_claim_on_the_new_finish(self):
+        job_id, inner = self.fail_job(), []
+
+        def old(record):
+            self.q.requeue(job_id)
+            self.run_job("second")
+            self.newer = Ingress(ON, self.db)._claim("t-1")    # still sending
+            raise OSError("down")
+
+        with self.assertRaises(OSError):
+            self.ingress.deliver("t-1", old)
+        self.assertIsNotNone(self.newer)
+        self.assertFalse(self.ingress.deliver("t-1", self.fail))
+
+    def test_expired_deliverer_failing_keeps_the_newer_claim(self):
+        self.ingress.submit(task())
+        self.run_job()
+
+        def stalled(record):
+            with self.ingress._queue._tx() as con:                  # outlives the TTL
+                con.execute("UPDATE ingress SET claim_at=claim_at-1000")
+            self.assertIsNotNone(Ingress(ON, self.db)._claim("t-1"))    # takes over
+            return False
+
+        self.assertFalse(self.ingress.deliver("t-1", stalled))
+        self.assertFalse(self.ingress.deliver("t-1", self.fail))    # no third sender
+
+    def test_ack_key_is_stable_per_finish_and_new_for_each_finish(self):
+        job_id = self.fail_job()
+        old = self.ingress.get("t-1")["ack_key"]
+        self.assertEqual(Ingress(ON, self.db).reconcile()["failed"][0]["ack_key"], old)
+        self.q.requeue(job_id)
+        self.run_job("second")
+        self.assertNotEqual(self.ingress.get("t-1")["ack_key"], old)
+
+    def test_cli_ack_of_a_superseded_finish_is_refused(self):
+        job_id = self.fail_job()
+        old = self.ingress.get("t-1")["finished_at"]
+        self.q.requeue(job_id)
+        self.run_job("second")
+        ack = ["--db", str(self.db), "ingress", "ack", "t-1", "--finished-at"]
+        self.assertEqual(main(ack + [repr(old)]), 1)
+        self.assertEqual(len(self.ingress.reconcile()["completed"]), 1)    # still owed
+        self.assertEqual(main(ack + [repr(self.ingress.get("t-1")["finished_at"])]), 0)
+        self.assertEqual(self.ingress.reconcile()["completed"], [])
+
     def test_flag_off_reconcile_and_ack_drain(self):
         self.ingress.submit(task("a"))
         self.ingress.submit(task("b"))

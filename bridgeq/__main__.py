@@ -51,6 +51,8 @@ def main(argv=None):
     i = sub.add_parser("ingress", help="Hermes ingress, off unless the config enables it")
     i.add_argument("action", choices=("submit", "reconcile", "ack"))
     i.add_argument("target", nargs="?", help="message file for submit, task id for ack")
+    i.add_argument("--finished-at", type=float,
+                   help="ack only this finish (finished_at from reconcile)")
     d = sub.add_parser("dashboard")
     d.add_argument("--port", type=int, default=8770)
     args = p.parse_args(argv)
@@ -64,7 +66,7 @@ def main(argv=None):
         if not args.target:
             p.error("ingress %s needs a target" % args.action)
         if args.action == "ack":
-            return 0 if ingress.mark_acked(args.target) else 1
+            return 0 if ingress.mark_acked(args.target, args.finished_at) else 1
         try:
             print(json.dumps(ingress.submit(load_config(args.target))))
         except Backpressure as exc:

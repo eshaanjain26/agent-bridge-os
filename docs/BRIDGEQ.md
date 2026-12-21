@@ -75,7 +75,7 @@ is a different record and has no adapter here. Turn it on with
 
     python3 -m bridgeq --config CFG ingress submit message.json   # null = not taken
     python3 -m bridgeq --config CFG ingress reconcile             # unacked tasks
-    python3 -m bridgeq --config CFG ingress ack TASK_ID           # after upstream accepted
+    python3 -m bridgeq --config CFG ingress ack TASK_ID --finished-at T   # after upstream accepted
 
 The task id is the idempotency key: a second submit returns the same job and does
 not run it again. In Python, `Ingress.deliver(task_id, send_ack)` reads the stored
@@ -84,6 +84,13 @@ marks the task acked only if that succeeds and the job has not finished again.
 A second deliverer gets False without sending. A failed send clears the claim. A
 crash leaves a claim that expires after 300 s, then the ack is sent again with the
 same `record["ack_key"]`, so upstream must treat repeats of that key as one.
+
+The key is `<task_id>:<finished_at>`: the same for every resend of one finish, new
+when a requeued job finishes again. A new finish can be sent while an older one is
+still in flight, so upstream may receive the older result last; compare the time in
+the key and ignore older ones. For a manual ack, pass `--finished-at` with the value
+you sent. Without it the command acks whatever finish is current, including one
+that was never sent.
 
 Rollback is flag off: submit returns nothing and `deliver` does nothing. Before the
 old path takes over, run `ingress reconcile`. Tasks under `open` are still queued in

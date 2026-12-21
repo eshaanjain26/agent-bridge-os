@@ -189,12 +189,15 @@ class Ingress:
                 return None
             con.execute("UPDATE ingress SET claim_finished_at=?,claim_at=? WHERE task_id=?",
                         (record["finished_at"], now, task_id))
+            record["claim_at"] = now
             return record
 
-    def _release(self, task_id, finished_at):
+    def _release(self, task_id, finished_at, claim_at):
+        """Drop our own claim only, never one another deliverer took since."""
         with self._queue._tx() as con:
             con.execute("UPDATE ingress SET claim_finished_at=NULL,claim_at=NULL"
-                        " WHERE task_id=? AND claim_finished_at IS ?", (task_id, finished_at))
+                        " WHERE task_id=? AND claim_finished_at IS ? AND claim_at IS ?",
+                        (task_id, finished_at, claim_at))
 
     def deliver(self, task_id, send_ack):
         """Ack one finished task upstream, from the stored result.
@@ -202,7 +205,9 @@ class Ingress:
         send_ack(record) must raise or return False if upstream did not accept;
         the task then stays listed by reconcile(). It must be idempotent: after a
         crash between upstream accept and our commit it runs again for the same
-        record["ack_key"]. Returns True once acked. Flag off: does nothing.
+        record["ack_key"] ("<task_id>:<finished_at>"), so upstream must treat
+        repeats of that key as one. A new finish gets a new key and does not wait
+        for a claim on an older one. Returns True once acked. Flag off: does nothing.
         Safe with several deliverers: one claims the finish, the others get
         False without sending. A claim left by a crash expires after CLAIM_TTL_S.
         If the job finished again meanwhile, this ack is not recorded (False).
@@ -214,11 +219,12 @@ class Ingress:
             return False
         if record == "acked":
             return True
+        claim_at = record.pop("claim_at")
         try:
             if send_ack(record) is False:
-                self._release(task_id, record["finished_at"])
+                self._release(task_id, record["finished_at"], claim_at)
                 return False
         except BaseException:
-            self._release(task_id, record["finished_at"])
+            self._release(task_id, record["finished_at"], claim_at)
             raise
         return self.mark_acked(task_id, record["finished_at"])
