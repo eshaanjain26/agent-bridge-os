@@ -35,6 +35,18 @@ CREATE TABLE IF NOT EXISTS ingress(
   sent_finished_at REAL)
 """
 
+# A finish after a requeue (finished_at was NULL) is always newer than any finish
+# handed to upstream, even on an equal or earlier clock reading. Only visible at
+# write time: later, an equal time looks like the same finish.
+HIGH = ("(SELECT MAX(COALESCE(sent_finished_at,0),COALESCE(claim_finished_at,0),"
+        "COALESCE(acked_finished_at,0),COALESCE(accepted_finished_at,0))"
+        " FROM ingress WHERE job_id=NEW.id)")
+TRIGGER = """
+CREATE TRIGGER IF NOT EXISTS ingress_finish_order AFTER UPDATE OF finished_at ON jobs
+WHEN OLD.finished_at IS NULL AND NEW.finished_at <= %s
+BEGIN UPDATE jobs SET finished_at=%s+1e-6 WHERE id=NEW.id; END
+""" % (HIGH, HIGH)
+
 
 def _safe(payload):
     if not isinstance(payload, dict):
@@ -91,6 +103,7 @@ class Ingress:
                             "sent_finished_at"):
                     if col not in cols:
                         con.execute("ALTER TABLE ingress ADD COLUMN %s REAL" % col)
+                con.execute(TRIGGER)
         return self._queue
 
     def submit(self, message):

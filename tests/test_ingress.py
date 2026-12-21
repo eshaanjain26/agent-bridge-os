@@ -414,6 +414,21 @@ class IngressTest(unittest.TestCase):
         self.assertTrue(is_older_key(sent[0], newer["ack_key"]))
         self.assertTrue(self.ingress.mark_acked("t-1", finished_at=newer["finished_at"]))
 
+    def test_refinish_at_the_same_timestamp_gets_a_new_later_key(self):
+        self.q.clock = lambda: 1000.0                        # both finishes, one time
+        job_id, sent = self.fail_job(), []
+        self.assertTrue(self.ingress.deliver("t-1", lambda r: sent.append(r["ack_key"])))
+        self.q.requeue(job_id)
+        self.run_job("second")
+        record = self.ingress.get("t-1")
+        self.assertFalse(record["acked"])
+        self.assertTrue(is_older_key(sent[0], record["ack_key"]))
+        self.assertTrue(self.ingress.deliver("t-1", lambda r: sent.append(r["ack_key"])))
+        self.assertEqual(sent[1], record["ack_key"])
+        # Reading again must not move an already delivered finish.
+        again = self.ingress.get("t-1")
+        self.assertEqual((again["ack_key"], again["acked"]), (sent[1], True))
+
     def test_flag_off_reconcile_and_ack_drain(self):
         self.ingress.submit(task("a"))
         self.ingress.submit(task("b"))
