@@ -28,7 +28,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingress(
   task_id TEXT PRIMARY KEY, job_id TEXT NOT NULL,
   acked_at REAL, acked_finished_at REAL,
-  claim_finished_at REAL, claim_at REAL)
+  claim_finished_at REAL, claim_at REAL, accepted_finished_at REAL)
 """
 
 
@@ -39,6 +39,16 @@ def _safe(payload):
     if isinstance(kind, str) and kind in SAFE_KINDS:
         return True
     return kind == "instruction" and payload.get("retry_safe") is True
+
+
+def is_older_key(ack_key, accepted_key):
+    """For upstream: True if ack_key is an earlier finish of the same task than
+    accepted_key, so its result must be ignored. A repeat of the same key is not older."""
+    if accepted_key is None:
+        return False
+    task_id, finished_at = ack_key.rsplit(":", 1)
+    accepted_id, accepted_at = accepted_key.rsplit(":", 1)
+    return task_id == accepted_id and float(finished_at) < float(accepted_at)
 
 
 def from_message(message):
@@ -73,7 +83,7 @@ class Ingress:
             with self._queue._tx() as con:
                 con.execute(SCHEMA)
                 cols = {r["name"] for r in con.execute("PRAGMA table_info(ingress)")}
-                for col in ("claim_finished_at", "claim_at"):
+                for col in ("claim_finished_at", "claim_at", "accepted_finished_at"):
                     if col not in cols:
                         con.execute("ALTER TABLE ingress ADD COLUMN %s REAL" % col)
         return self._queue
@@ -114,11 +124,13 @@ class Ingress:
         out = []
         for r in con.execute(
                 "SELECT i.task_id,i.job_id,i.acked_at,i.acked_finished_at,j.status,"
-                "j.result,j.reason,j.finished_at FROM ingress i"
+                "i.accepted_finished_at,j.result,j.reason,j.finished_at FROM ingress i"
                 " LEFT JOIN jobs j ON j.id=i.job_id WHERE %s ORDER BY j.rowid" % where,
                 args):
             final = r["status"] in FINAL
             done = r["status"] == "done"
+            accepted = max((t for t in (r["acked_finished_at"], r["accepted_finished_at"])
+                            if t is not None), default=None)
             out.append({
                 "task_id": r["task_id"], "job_id": r["job_id"], "status": r["status"],
                 # Only a final result: a waiting parent holds an interim one.
@@ -126,6 +138,8 @@ class Ingress:
                 "reason": r["reason"], "finished_at": r["finished_at"],
                 # A requeued job that finishes again has to be acked again.
                 "ack_key": "%s:%r" % (r["task_id"], r["finished_at"]),
+                # Older than a finish upstream already accepted: never sent or acked.
+                "stale": final and accepted is not None and r["finished_at"] < accepted,
                 "acked": final and r["acked_at"] is not None
                          and r["acked_finished_at"] == r["finished_at"]})
         return out
@@ -160,10 +174,10 @@ class Ingress:
             return self._ack(con, task_id, finished_at)
 
     def _ack(self, con, task_id, finished_at):
-        row = con.execute("SELECT j.status,j.finished_at FROM ingress i JOIN jobs j"
-                          " ON j.id=i.job_id WHERE i.task_id=?", (task_id,)).fetchone()
-        if not row or row["status"] not in FINAL:
+        found = self._records(con, "i.task_id=?", (task_id,))
+        if not found or found[0]["status"] not in FINAL or found[0]["stale"]:
             return False
+        row = found[0]
         if finished_at is not None and row["finished_at"] != finished_at:
             return False
         con.execute("UPDATE ingress SET acked_at=?,acked_finished_at=?,"
@@ -176,7 +190,7 @@ class Ingress:
         queue = self._open()
         with queue._tx() as con:
             found = self._records(con, "i.task_id=?", (task_id,))
-            if not found or found[0]["status"] not in FINAL:
+            if not found or found[0]["status"] not in FINAL or found[0]["stale"]:
                 return None
             record = found[0]
             if record["acked"]:
@@ -211,6 +225,9 @@ class Ingress:
         Safe with several deliverers: one claims the finish, the others get
         False without sending. A claim left by a crash expires after CLAIM_TTL_S.
         If the job finished again meanwhile, this ack is not recorded (False).
+        A finish older than one upstream already accepted is never sent. A send
+        already in flight cannot be recalled, so upstream must also drop a key
+        for which is_older_key(key, last_accepted_key) is true.
         """
         if not self.enabled:
             return False
@@ -227,4 +244,9 @@ class Ingress:
         except BaseException:
             self._release(task_id, record["finished_at"], claim_at)
             raise
-        return self.mark_acked(task_id, record["finished_at"])
+        with self._queue._tx() as con:
+            # Upstream has it, even if the job finished again: remember the newest.
+            con.execute("UPDATE ingress SET accepted_finished_at="
+                        "MAX(COALESCE(accepted_finished_at,0),?) WHERE task_id=?",
+                        (record["finished_at"], task_id))
+            return self._ack(con, task_id, record["finished_at"])

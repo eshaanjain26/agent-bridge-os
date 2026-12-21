@@ -3,6 +3,7 @@ import json
 import threading
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bridgeq.__main__ import main                    # noqa: E402
-from bridgeq.ingress import Ingress, from_message                  # noqa: E402
+from bridgeq.ingress import Ingress, from_message, is_older_key    # noqa: E402
 from bridgeq.queue import Backpressure, Queue        # noqa: E402
 
 ON = {"hermes_ingress": {"enabled": True}}
@@ -301,6 +302,41 @@ class IngressTest(unittest.TestCase):
         self.assertEqual(len(self.ingress.reconcile()["completed"]), 1)    # still owed
         self.assertEqual(main(ack + [repr(self.ingress.get("t-1")["finished_at"])]), 0)
         self.assertEqual(self.ingress.reconcile()["completed"], [])
+
+    # ---- older result arriving last -------------------------------------
+
+    def test_older_result_arriving_last_is_ignored(self):
+        job_id, upstream = self.fail_job(), {}
+
+        def accept(record):
+            if not is_older_key(record["ack_key"], upstream.get("key")):
+                upstream.update(key=record["ack_key"], status=record["status"])
+
+        def slow_old(record):
+            self.q.requeue(job_id)
+            self.run_job("second")
+            self.assertTrue(Ingress(ON, self.db).deliver("t-1", accept))
+            accept(record)                                   # old one lands last
+
+        self.assertFalse(self.ingress.deliver("t-1", slow_old))
+        self.assertEqual(upstream["status"], "done")
+        self.assertTrue(self.ingress.get("t-1")["acked"])
+        self.assertFalse(self.ingress.get("t-1")["stale"])
+        self.assertTrue(is_older_key("a:b:1.0", "a:b:2.0"))
+        self.assertFalse(is_older_key("a:b:2.0", "a:b:2.0"))
+        self.assertFalse(is_older_key("a:1.0", "b:2.0"))
+
+    def test_finish_older_than_an_accepted_one_is_never_sent_or_acked(self):
+        job_id = self.fail_job()
+        self.assertTrue(self.ingress.deliver("t-1", lambda r: True))
+        self.q.requeue(job_id)
+        self.q.clock = lambda: 1.0                           # finishes "earlier"
+        job = self.q.claim("hermes", "w")
+        self.q.fail(job_id, job["lease_token"], "old", retry=False)
+        self.q.clock = time.time
+        self.assertTrue(self.ingress.get("t-1")["stale"])
+        self.assertFalse(self.ingress.deliver("t-1", self.fail))
+        self.assertFalse(self.ingress.mark_acked("t-1"))
 
     def test_flag_off_reconcile_and_ack_drain(self):
         self.ingress.submit(task("a"))
