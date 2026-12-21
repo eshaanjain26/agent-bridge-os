@@ -337,22 +337,38 @@ class IngressTest(unittest.TestCase):
         self.assertFalse(self.ingress.deliver("t-1", slow_old))
         self.assertEqual(upstream["status"], "done")
         self.assertTrue(self.ingress.get("t-1")["acked"])
-        self.assertFalse(self.ingress.get("t-1")["stale"])
         self.assertTrue(is_older_key("a:b:1.0", "a:b:2.0"))
         self.assertFalse(is_older_key("a:b:2.0", "a:b:2.0"))
         self.assertFalse(is_older_key("a:1.0", "b:2.0"))
 
-    def test_finish_older_than_an_accepted_one_is_never_sent_or_acked(self):
-        job_id = self.fail_job()
-        self.assertTrue(self.ingress.deliver("t-1", lambda r: True))
+    def finish_after_clock_rollback(self, job_id):
         self.q.requeue(job_id)
-        self.q.clock = lambda: 1.0                           # finishes "earlier"
-        job = self.q.claim("hermes", "w")
-        self.q.fail(job_id, job["lease_token"], "old", retry=False)
+        self.q.clock = lambda: 1.0
+        self.run_job("second")
         self.q.clock = time.time
-        self.assertTrue(self.ingress.get("t-1")["stale"])
-        self.assertFalse(self.ingress.deliver("t-1", self.fail))
-        self.assertFalse(self.ingress.mark_acked("t-1"))
+
+    def test_newer_finish_after_clock_rollback_is_sent_in_order(self):
+        job_id, sent = self.fail_job(), []
+        self.assertTrue(self.ingress.deliver("t-1", lambda r: sent.append(r["ack_key"])))
+        self.finish_after_clock_rollback(job_id)
+        self.assertTrue(self.ingress.deliver("t-1", lambda r: sent.append(r["ack_key"])))
+        self.assertTrue(is_older_key(sent[0], sent[1]))
+        again = Ingress(ON, self.db).get("t-1")
+        self.assertEqual((again["ack_key"], again["acked"]), (sent[1], True))
+
+    def test_clock_rollback_after_an_unconfirmed_send(self):
+        job_id, sent = self.fail_job(), []
+
+        def lost_reply(record):                  # upstream may have it: we cannot tell
+            sent.append(record["ack_key"])
+            raise OSError("timeout")
+
+        with self.assertRaises(OSError):
+            self.ingress.deliver("t-1", lost_reply)
+        self.finish_after_clock_rollback(job_id)
+        newer = self.ingress.reconcile()["completed"][0]
+        self.assertTrue(is_older_key(sent[0], newer["ack_key"]))
+        self.assertTrue(self.ingress.mark_acked("t-1", finished_at=newer["finished_at"]))
 
     def test_flag_off_reconcile_and_ack_drain(self):
         self.ingress.submit(task("a"))

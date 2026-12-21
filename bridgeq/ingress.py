@@ -30,7 +30,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingress(
   task_id TEXT PRIMARY KEY, job_id TEXT NOT NULL,
   acked_at REAL, acked_finished_at REAL,
-  claim_finished_at REAL, claim_at REAL, accepted_finished_at REAL)
+  claim_finished_at REAL, claim_at REAL, accepted_finished_at REAL,
+  sent_finished_at REAL)
 """
 
 
@@ -85,7 +86,8 @@ class Ingress:
             with self._queue._tx() as con:
                 con.execute(SCHEMA)
                 cols = {r["name"] for r in con.execute("PRAGMA table_info(ingress)")}
-                for col in ("claim_finished_at", "claim_at", "accepted_finished_at"):
+                for col in ("claim_finished_at", "claim_at", "accepted_finished_at",
+                            "sent_finished_at"):
                     if col not in cols:
                         con.execute("ALTER TABLE ingress ADD COLUMN %s REAL" % col)
         return self._queue
@@ -123,16 +125,15 @@ class Ingress:
         return record
 
     def _records(self, con, where="1", args=()):
+        self._keep_order(con, where, args)
         out = []
         for r in con.execute(
                 "SELECT i.task_id,i.job_id,i.acked_at,i.acked_finished_at,j.status,"
-                "i.accepted_finished_at,j.result,j.reason,j.finished_at FROM ingress i"
+                "j.result,j.reason,j.finished_at FROM ingress i"
                 " LEFT JOIN jobs j ON j.id=i.job_id WHERE %s ORDER BY j.rowid" % where,
                 args):
             final = r["status"] in FINAL
             done = r["status"] == "done"
-            accepted = max((t for t in (r["acked_finished_at"], r["accepted_finished_at"])
-                            if t is not None), default=None)
             out.append({
                 "task_id": r["task_id"], "job_id": r["job_id"], "status": r["status"],
                 # Only a final result: a waiting parent holds an interim one.
@@ -140,11 +141,26 @@ class Ingress:
                 "reason": r["reason"], "finished_at": r["finished_at"],
                 # A requeued job that finishes again has to be acked again.
                 "ack_key": "%s:%r" % (r["task_id"], r["finished_at"]),
-                # Older than a finish upstream already accepted: never sent or acked.
-                "stale": final and accepted is not None and r["finished_at"] < accepted,
                 "acked": final and r["acked_at"] is not None
                          and r["acked_finished_at"] == r["finished_at"]})
         return out
+
+    def _keep_order(self, con, where, args):
+        """Keep finish times increasing when the wall clock steps back.
+
+        The job row only holds the latest finish, so one dated before a finish
+        already handed to upstream is still the newer one. Upstream orders by
+        the time in ack_key, so move it just past that finish.
+        """
+        for r in con.execute(
+                "SELECT i.job_id,j.finished_at,i.sent_finished_at,i.claim_finished_at,"
+                "i.acked_finished_at,i.accepted_finished_at FROM ingress i"
+                " JOIN jobs j ON j.id=i.job_id WHERE j.status IN ('done','dead')"
+                " AND %s" % where, args).fetchall():
+            high = max((t for t in tuple(r)[2:] if t is not None), default=None)
+            if high is not None and r["finished_at"] < high:
+                con.execute("UPDATE jobs SET finished_at=? WHERE id=?",
+                            (high + 1e-6, r["job_id"]))
 
     def get(self, task_id):
         if not self.db_path.exists():
@@ -177,7 +193,7 @@ class Ingress:
 
     def _ack(self, con, task_id, finished_at):
         found = self._records(con, "i.task_id=?", (task_id,))
-        if not found or found[0]["status"] not in FINAL or found[0]["stale"]:
+        if not found or found[0]["status"] not in FINAL:
             return False
         row = found[0]
         if finished_at is not None and row["finished_at"] != finished_at:
@@ -192,7 +208,7 @@ class Ingress:
         queue = self._open()
         with queue._tx() as con:
             found = self._records(con, "i.task_id=?", (task_id,))
-            if not found or found[0]["status"] not in FINAL or found[0]["stale"]:
+            if not found or found[0]["status"] not in FINAL:
                 return None
             record = found[0]
             if record["acked"]:
@@ -203,8 +219,10 @@ class Ingress:
             if (row["claim_finished_at"] == record["finished_at"]
                     and row["claim_at"] is not None and now - row["claim_at"] < CLAIM_TTL_S):
                 return None
-            con.execute("UPDATE ingress SET claim_finished_at=?,claim_at=? WHERE task_id=?",
-                        (record["finished_at"], now, task_id))
+            # sent_finished_at is never cleared: a failed send may still have landed.
+            con.execute("UPDATE ingress SET claim_finished_at=?,claim_at=?,sent_finished_at=?"
+                        " WHERE task_id=?",
+                        (record["finished_at"], now, record["finished_at"], task_id))
             record["claim_at"] = now
             return record
 
@@ -257,8 +275,9 @@ class Ingress:
         send is not taken over; a claim left by a crash expires after CLAIM_TTL_S.
         send_ack needs its own timeout: one that hangs holds the claim.
         If the job finished again meanwhile, this ack is not recorded (False).
-        A finish older than one upstream already accepted is never sent. A send
-        already in flight cannot be recalled, so upstream must also drop a key
+        A new finish gets a later time than any already sent, even if the wall
+        clock stepped back. A send in flight cannot be recalled, so upstream
+        must drop a key
         for which is_older_key(key, last_accepted_key) is true.
         """
         if not self.enabled:
