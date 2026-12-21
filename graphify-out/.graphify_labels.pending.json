@@ -7,5 +7,7 @@
   "5": "Agent Bridge OS",
   "6": "command.py",
   "7": "CommandTest",
-  "8": "Changelog"
+  "8": "Changelog",
+  "9": "PollerTest",
+  "10": "Handler"
 }
