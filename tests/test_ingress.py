@@ -271,6 +271,26 @@ class IngressTest(unittest.TestCase):
         self.assertTrue(self.ingress.deliver("t-1", lambda r: sent.append(r["result"])))
         self.assertEqual(sent, ["second"])
 
+    # ---- receiver contract (docs/INGRESS-CUTOVER.md) --------------------
+
+    def test_only_false_from_send_ack_means_not_accepted(self):
+        for i, (returned, acked) in enumerate(
+                ((None, True), (True, True), (0, True), ("", True), (False, False))):
+            with self.subTest(returned=returned):
+                task_id = "t-%d" % i
+                self.ingress.submit(task(task_id))
+                self.run_job()
+                self.assertIs(self.ingress.deliver(task_id, lambda r: returned), acked)
+                self.assertIs(self.ingress.get(task_id)["acked"], acked)
+
+    def test_equal_ack_key_is_not_older(self):
+        self.ingress.submit(task())
+        self.run_job()
+        key = self.ingress.get("t-1")["ack_key"]
+        # The receiver has to drop repeats with its own equality check.
+        self.assertFalse(is_older_key(key, key))
+        self.assertFalse(is_older_key("t-1:2.0", "t-1:2.00"))    # compared as numbers
+
     # ---- re-finish while a claim is active ------------------------------
 
     def fail_job(self):
