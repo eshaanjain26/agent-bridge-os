@@ -2,9 +2,9 @@ import os
 import tempfile
 import unittest
 
-import test_app  # noqa: F401  (puts repo root on sys.path)
+import test_app  # also puts the repo root on sys.path; imported as a module so its tests run once
 
-from abos.feed_poller import FeedPoller
+from abos.feed_poller import FeedPoller, http_fetch
 
 N = [{"seq": s, "action": "note"} for s in (3, 5, 8)]
 
@@ -85,6 +85,30 @@ class PollerTest(unittest.TestCase):
         pl = FeedPoller(self.p, bad, lambda n: None)
         self.assertEqual(pl.poll()["status"], "fetch_failed")
         self.assertEqual((pl.last_seq, pl.hold), (0, None))
+
+
+class PollerHttpTest(unittest.TestCase):
+    """http_fetch against the real /api/orchestrator route (throwaway server, temp dir)."""
+    setUp = test_app.AppTest.setUp
+    tearDown = test_app.AppTest.tearDown
+    call = test_app.AppTest.call
+    enable = test_app.AppTest.enable
+
+    def test_command_notice_reaches_handler_once(self):
+        self.enable("claude")
+        self.call("/api/tasks", {"title": "Write report", "agent": "claude"})
+        preview = self.call("/api/command", {"text": "abort write report"})[1]
+        self.call("/api/command", {"text": "abort write report", "confirm": True,
+                                   "task_id": preview["task"]["id"]})
+        state = os.path.join(self.dir, "poller.json")
+        seen = []
+
+        def make():
+            return FeedPoller(state, lambda after: http_fetch(self.base + "/", after), seen.append)
+
+        self.assertEqual(make().poll(), {"status": "ok", "handled": 1})
+        self.assertEqual(make().poll(), {"status": "ok", "handled": 0})
+        self.assertEqual([n["action"] for n in seen], ["abort"])
 
 
 if __name__ == "__main__":
