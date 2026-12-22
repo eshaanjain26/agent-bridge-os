@@ -28,7 +28,9 @@ python3 server.py --daemon   # detached, log in data/server.log
 
 Open http://127.0.0.1:8769. Run the tests with `python3 -m unittest discover -s tests`.
 
-To stop a detached server, find it with `lsof -i :8769` and `kill` that process id.
+To stop a detached server, run `python3 server.py --stop` (add `--port` if you changed it).
+It only signals the process that `--daemon` recorded, and does nothing if that record is
+missing or the process id now belongs to something else.
 
 Settings are saved in `data/config.json`. `config.example.json` shows the format; the wizard
 writes it for you, so copying the example is optional.

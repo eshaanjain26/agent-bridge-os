@@ -3,6 +3,7 @@
 
   python3 server.py             run in the foreground
   python3 server.py --daemon    run detached, log to data/server.log
+  python3 server.py --stop      stop the server that --daemon started on --port
   python3 server.py --check     validate data/config.json and exit
 """
 import argparse
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import time
 
+from abos import daemon
 from abos.server import serve
 from abos.store import Store
 
@@ -27,7 +29,13 @@ def main():
     parser.add_argument("--port", type=int, default=8769)
     parser.add_argument("--daemon", action="store_true")
     parser.add_argument("--check", action="store_true", help="validate config and exit")
+    parser.add_argument("--stop", action="store_true",
+                        help="stop the server that --daemon started on this port")
     args = parser.parse_args()
+    if args.stop:
+        stopped, message = daemon.stop(Store(), args.port)
+        print(message)
+        sys.exit(0 if stopped else 1)
     if args.check:
         problems = Store().config_problems()
         print("\n".join(problems) if problems else "Config is valid.")
@@ -46,8 +54,10 @@ def main():
         if child.poll() is not None:
             sys.exit("Server exited. See " + store.path("server.log"))
         if listening(args.port):
+            daemon.track(store, args.port, child.pid)
             print("Started pid %d on http://127.0.0.1:%d" % (child.pid, args.port))
             return
+    daemon.track(store, args.port, child.pid)  # still running, so keep it stoppable
     sys.exit("Server did not start in time. See " + store.path("server.log"))
 
 
