@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-from . import __version__, providers
+from . import __version__, leaderboard as board, providers, queue_rows
 from .tasks import ACTIVE, tokens_today, total_tokens
 
 ERROR_KINDS = ("error", "timeout", "retry", "failover", "failed")
@@ -103,6 +103,18 @@ def mesh(store):
     edges.sort(key=lambda e: e["ts"], reverse=True)
     keep = ("id", "name", "vendor", "status", "enabled", "ready", "fallbacks", "active_tasks")
     return {"nodes": [{k: a[k] for k in keep} for a in rows], "failovers": edges[:20]}
+
+
+def leaderboard():
+    """Per-agent metrics from the queue named by ABOS_QUEUE_DB. Off when unset."""
+    path = os.environ.get("ABOS_QUEUE_DB", "")
+    out = {"configured": bool(path), "error": "", "agents": {}}
+    if path:
+        try:
+            out["agents"] = board.leaderboard(queue_rows.read_rows(path))
+        except ValueError as error:
+            out["error"] = str(error)
+    return out
 
 
 def external(store, limit=200):

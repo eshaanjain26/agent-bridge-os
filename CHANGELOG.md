@@ -6,6 +6,8 @@
 - Command page: abort, modify, update and status by chat or voice, with a confirm step.
 - `aborted` task status and an orchestrator feed at `GET /api/orchestrator`.
 - `Permissions-Policy` now allows the microphone for this page's own origin.
+- Leaderboard page and `GET /api/leaderboard`, read only from the database in `ABOS_QUEUE_DB`.
+- `python3 -m abos poll` reads new orchestrator notices once (`ABOS_TOKEN` when users exist).
 
 ## 0.4.0 - 2026-12-20
 

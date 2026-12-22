@@ -11,9 +11,10 @@ import os
 import urllib.request
 
 
-def http_fetch(base, after, timeout=10):
+def http_fetch(base, after, timeout=10, token=None):
     url = "%s/api/orchestrator?after=%d" % (base.rstrip("/"), after)
-    with urllib.request.urlopen(url, timeout=timeout) as r:
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
         return json.load(r)
 
 

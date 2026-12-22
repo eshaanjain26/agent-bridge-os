@@ -1,4 +1,4 @@
-"""CLI: python3 -m abos {hardware,models,users,audit-export,backup,verify,restore,mcp,a2a}"""
+"""CLI: python3 -m abos {hardware,models,users,audit-export,backup,verify,restore,mcp,a2a,poll}"""
 import argparse
 import json
 import os
@@ -7,12 +7,30 @@ import zipfile
 
 from bridgeq.queue import Queue
 
-from . import a2a, backup, export, hardware, mcp, models, rbac
+from . import a2a, backup, export, feed_poller, hardware, mcp, models, rbac
 from .store import ROOT, Store
 
 
 def _show(value):
     print(json.dumps(value, indent=2))
+
+
+def _emit(notice):
+    print(json.dumps(notice), flush=True)  # a failed write raises, so the poller holds
+
+
+def poll(data, url, release=None):
+    """One poll of the orchestrator feed. Notices go to stdout, the outcome to stderr."""
+    os.makedirs(data, exist_ok=True)
+    token = os.environ.get("ABOS_TOKEN")
+    poller = feed_poller.FeedPoller(
+        os.path.join(data, "feed_poller.json"),
+        lambda after: feed_poller.http_fetch(url, after, token=token), _emit)
+    if release:
+        poller.release(skip=release == "skip")
+    result = poller.poll()
+    print(json.dumps(result), file=sys.stderr)
+    return 0 if result["status"] == "ok" else 1
 
 
 def main(argv=None):
@@ -44,6 +62,10 @@ def main(argv=None):
     sub.add_parser("mcp", help="MCP server on stdio")
     a = sub.add_parser("a2a", help="A2A gateway on 127.0.0.1")
     a.add_argument("--port", type=int, default=8771)
+    f = sub.add_parser("poll", help="fetch new orchestrator notices once")
+    f.add_argument("--url", default="http://127.0.0.1:8769")
+    f.add_argument("--release", choices=("retry", "skip"),
+                   help="clear a held notice after checking its outcome")
     args = p.parse_args(argv)
 
     config = {}
@@ -99,6 +121,8 @@ def main(argv=None):
             return 1 if problems else 0
         elif args.cmd == "restore":
             _show(backup.restore(args.file, args.target))
+        elif args.cmd == "poll":
+            return poll(args.data, args.url, args.release)
         elif args.cmd == "mcp":
             mcp.serve(queue())
         elif args.cmd == "a2a":

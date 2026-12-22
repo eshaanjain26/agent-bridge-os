@@ -7,10 +7,11 @@ import { dashboard } from './dashboard.js';
 import { diagrams } from './diagrams.js';
 import { context } from './context.js';
 import { command } from './command.js';
+import { leaderboard } from './leaderboard.js';
 
 const PAGES = { '/': overview, '/setup': setup, '/mesh': mesh, '/dashboard': dashboard, '/diagrams': diagrams,
-  '/context': context, '/command': command };
-const LIVE = ['/', '/mesh', '/dashboard', '/command'];
+  '/context': context, '/command': command, '/leaderboard': leaderboard };
+const LIVE = ['/', '/mesh', '/dashboard', '/command', '/leaderboard'];
 const main = document.getElementById('main');
 let latest = 0; // only the newest render may touch the page
 

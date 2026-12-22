@@ -13,12 +13,12 @@ from .tasks import TaskError, Tasks
 
 STATIC = os.path.join(ROOT, "static")
 DIAGRAMS = os.path.join(ROOT, "docs", "diagrams")
-PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context", "/command")
+PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context", "/command", "/leaderboard")
 # Static files are an explicit allow list, so a request path is never turned into a file path.
 FILES = {"/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 FILES.update({"/js/%s.js" % name: ("js/%s.js" % name, "text/javascript")
               for name in ("app", "core", "charts", "overview", "setup", "mesh",
-                           "dashboard", "diagrams", "context", "command")})
+                           "dashboard", "diagrams", "context", "command", "leaderboard")})
 MAX_BODY = 64 * 1024
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
@@ -245,6 +245,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, _public(task))
         if path == "/api/metrics":
             return self._send(200, views.metrics(store))
+        if path == "/api/leaderboard":
+            return self._send(200, views.leaderboard())
         if path == "/api/mesh":
             return self._send(200, views.mesh(store))
         if path == "/api/audit":

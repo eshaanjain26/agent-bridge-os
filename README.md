@@ -33,6 +33,10 @@ To stop a detached server, find it with `lsof -i :8769` and `kill` that process 
 Settings are saved in `data/config.json`. `config.example.json` shows the format; the wizard
 writes it for you, so copying the example is optional.
 
+The Leaderboard page is off until `ABOS_QUEUE_DB` names the queue database, which is
+opened read only. `python3 -m abos poll` prints new orchestrator notices once. If a notice
+is held, check its outcome, then use `--release retry` or `--release skip`.
+
 Check a hand-edited config with `python3 server.py --check`. Invalid values fall back to
 defaults, show on the Overview page, and the old file is kept as `config.json.bak` before
 the next save. Restart the server after pulling new code.
