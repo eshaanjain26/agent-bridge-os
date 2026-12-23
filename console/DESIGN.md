@@ -109,6 +109,11 @@ The status name is always printed, so colour is not the only signal.
   hidden or the app is signed out.
 - A refresh keeps keyboard focus on the same job link, pager button or table, matched
   by `data-focus`. If that element is gone or disabled, focus moves to `main`.
+- A refresh keeps each table's horizontal scroll position, matched by `data-table` (its
+  column names). Changing view starts at the left.
+- `main` is not a live region. A visually hidden `p#summary` (`role="status"`) carries a
+  short summary of the view (counts, and bridge state on Overview). It is written only when
+  the text changes. A repeated refresh error is also written once to the notice line.
 - Cancel and Retry ask with `window.confirm` first.
 - `[hidden]` is forced to `display: none` so it wins over `display: grid` and `flex`.
 
@@ -117,6 +122,6 @@ The status name is always printed, so colour is not the only signal.
 Not checked in a browser and not changed here.
 
 - No custom focus, hover or disabled styles. Browser defaults apply.
-- `main` is `aria-live="polite"` and is rebuilt on every refresh, so a screen reader may
-  announce the whole view every 5 seconds.
-- A refresh can reset the horizontal scroll position of a wide table.
+- A refresh moves focus to a new copy of the focused element, which a screen reader may
+  read again.
+- The error from a failed Cancel or Retry is cleared by the refresh that follows it.

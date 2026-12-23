@@ -30,3 +30,5 @@ dialog { width: min(60rem, 95vw); max-height: 90vh; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: .4rem; padding: .6rem; max-height: 20rem; overflow: auto; }
 .actions { display: flex; gap: .5rem; }
 .empty { opacity: .7; }
+/* Read by screen readers, not shown. */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
