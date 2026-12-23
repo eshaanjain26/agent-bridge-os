@@ -46,6 +46,26 @@ attempt is written to the audit file.
   `retryable: true` and `side_effect_free: true`. Anything else, including every send,
   call or application, is refused. Each job can be retried once; a repeat returns the same job.
 
+## Marking a job safe to retry
+
+The orchestrator, or whoever submits the job, sets both flags in the payload at submit time:
+
+```json
+{
+  "agent": "claude",
+  "kind": "research",
+  "instruction": "Summarize the open issues.",
+  "payload": {"retryable": true, "side_effect_free": true}
+}
+```
+
+- Both must be JSON `true`. `"true"`, `1` or only one flag is refused.
+- Set them only when running the job twice changes nothing outside the queue. The flags never
+  override the kind list or the chunked-job rule.
+- The retried job keeps both flags and records the source job in `retry_of`.
+- The bridge reads the same flags for its automatic retries, so setting them also allows those
+  while attempts remain. A manual retry from the console does not check remaining attempts.
+
 ## Deploy on the Mac
 
 Copy `com.agentbridge.console.plist.example` to
@@ -66,7 +86,8 @@ Do not use Tailscale Funnel or bind to a public address.
 
 ## Limits
 
-- Tested over HTTP only. The pages have not been opened in a browser yet.
+- The pages have not been opened in a browser yet. The script is run in Node against a stub
+  DOM, which does not check layout, CSS or the content security policy.
 - One shared token, no user accounts or roles.
 - Sessions are held in memory, so a restart signs everyone out.
 - Secret redaction is pattern based. It hides common key shapes, not every possible secret.
@@ -77,3 +98,5 @@ Do not use Tailscale Funnel or bind to a public address.
 ```sh
 python3 -m unittest discover -s tests -p 'test_console.py'
 ```
+
+The two JavaScript tests use `node` if it is on `PATH` and are skipped if not.

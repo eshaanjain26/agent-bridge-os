@@ -2,8 +2,10 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,6 +24,8 @@ from console.server import Config, make_server
 
 TOKEN = "t" * 32
 BRIDGE_DIR = Path.home() / "agent-bridge"
+ROOT = Path(__file__).resolve().parent.parent
+NODE = shutil.which("node")
 SCHEMA = """
 CREATE TABLE jobs(id TEXT PRIMARY KEY, agent TEXT, lane TEXT, kind TEXT, instruction TEXT,
  payload_json TEXT, status TEXT, priority INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0,
@@ -179,6 +183,40 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(path, "/jobs")
         self.assertEqual(body["payload"]["idempotency_key"], "console-retry:dead-safe")
         self.assertEqual(auth, "Bearer " + "k" * 32)
+        # The retry carries both flags forward, plus where it came from.
+        self.assertIs(body["payload"]["retryable"], True)
+        self.assertIs(body["payload"]["side_effect_free"], True)
+        self.assertEqual(body["payload"]["retry_of"], "dead-safe")
+
+    def test_retry_flags_must_both_be_json_true(self):
+        job = {"status": "dead_letter", "kind": "research"}
+        flags = {"retryable": True, "side_effect_free": True}
+        for kind in data.SAFE_RETRY_KINDS:
+            self.assertIsNone(data.retry_refusal(dict(job, kind=kind, payload=flags)), kind)
+        for payload in (None, {}, [1], "retryable", {"retryable": True}, {"side_effect_free": True},
+                        dict(flags, retryable="true"), dict(flags, side_effect_free=1),
+                        dict(flags, side_effect_free=False)):
+            self.assertIn("not marked", data.retry_refusal(dict(job, payload=payload)), payload)
+        for kind in ("email", "apply", "call", "edit", "dev"):
+            self.assertIn("side effects", data.retry_refusal(dict(job, kind=kind, payload=flags)), kind)
+
+    def test_readme_retry_example_is_accepted(self):
+        readme = (ROOT / "console" / "README.md").read_text(encoding="utf-8")
+        task = json.loads(re.search(r"```json\n(.*?)```", readme, re.S).group(1))
+        self.assertIsNone(data.retry_refusal(dict(task, status="dead_letter")))
+
+    @unittest.skipUnless(NODE, "node not on this machine")
+    def test_js_syntax(self):
+        for path in (ROOT / "console" / "static" / "app.js", ROOT / "tests" / "console_smoke.js"):
+            done = subprocess.run([NODE, "--check", str(path)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+    @unittest.skipUnless(NODE, "node not on this machine")
+    def test_js_render_smoke(self):
+        done = subprocess.run([NODE, str(ROOT / "tests" / "console_smoke.js"), self.url, TOKEN,
+                               str(ROOT / "console" / "static")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([c[0] for c in self.bridge.calls], ["/jobs", "/jobs/live/cancel"])
 
     def test_cancel_goes_through_bridge_and_is_audited(self):
         self.assertEqual(self.post("/api/jobs/live/cancel")[0], 200)
