@@ -215,6 +215,55 @@ async function main() {
   await fire(button(ids.detail, "Cancel job"), "click");
   assert.equal(ids.notice.textContent, "live: cancelled");
 
+  // A failed Cancel or Retry stays on screen through refreshes.
+  const failed = () => ids["action-error"].textContent;
+  assert.match(html, /<p id="action-error"[^>]*role="alert"/);
+  const serverFetch = context.fetch;
+  let refuse = true;
+  const refusingFetch = async (url, options) => refuse && /\/(cancel|retry)$/.test(url)
+    ? { status: 409, ok: false, json: async () => ({ error: "refused by test" }) }
+    : serverFetch(url, options);
+  context.fetch = refusingFetch;
+  const attempt = async (id, label) => {
+    await go("jobs");
+    await open(id);
+    await fire(button(ids.detail, label), "click");
+  };
+  for (const [id, label, message] of [["live", "Cancel job", "Cancel live failed: refused by test"],
+    ["dead-safe", "Retry job", "Retry dead-safe failed: refused by test"]]) {
+    await attempt(id, label);
+    assert.equal(failed(), message, "shown after the refresh that follows the action");
+    assert.equal(ids.notice.textContent, "", "no leftover success notice");
+    const shownWrites = ids["action-error"].writes;
+    await refresh();
+    await refresh();
+    assert.equal(failed(), message, "kept by later refreshes");
+    assert.equal(ids["action-error"].writes, shownWrites, "not rewritten, so not re-announced");
+
+    context.fetch = async () => { throw new Error("offline"); };
+    await refresh();
+    assert.equal(ids.notice.textContent, "offline");
+    assert.equal(failed(), message, "a refresh error does not replace it");
+    context.fetch = refusingFetch;
+    refuse = false;
+    await refresh();
+    assert.equal(ids.notice.textContent, "");
+    assert.equal(failed(), message, "kept after the refresh error recovers");
+    refuse = true;
+
+    await go("queue");
+    assert.equal(failed(), "", "cleared by a view change");
+  }
+
+  await attempt("live", "Cancel job");
+  assert.notEqual(failed(), "");
+  refuse = false;
+  await open("live");
+  await fire(button(ids.detail, "Cancel job"), "click");
+  assert.equal(failed(), "", "cleared by the next successful action");
+  assert.equal(ids.notice.textContent, "live: cancelled");
+  context.fetch = realFetch;
+
   await fire(ids.logout, "click");
   assert.equal(ids.login.hidden, false);
   assert.equal(ids.app.hidden, true);

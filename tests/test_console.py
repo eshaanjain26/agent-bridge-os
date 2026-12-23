@@ -216,7 +216,7 @@ class ConsoleTest(unittest.TestCase):
         done = subprocess.run([NODE, str(ROOT / "tests" / "console_smoke.js"), self.url, TOKEN,
                                str(ROOT / "console" / "static")], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual([c[0] for c in self.bridge.calls], ["/jobs", "/jobs/live/cancel"])
+        self.assertEqual([c[0] for c in self.bridge.calls], ["/jobs", "/jobs/live/cancel", "/jobs/live/cancel"])
 
     def test_cancel_goes_through_bridge_and_is_audited(self):
         self.assertEqual(self.post("/api/jobs/live/cancel")[0], 200)

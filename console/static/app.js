@@ -186,15 +186,23 @@ function notice(text, bad) {
   $("notice").className = bad ? "down" : "up";
 }
 
+// A failed Cancel or Retry has its own line, which a refresh never touches. It stays until
+// the next successful action or a view change.
+function actionError(text) {
+  $("action-error").textContent = text;
+}
+
 async function act(id, action) {
   const question = action === "cancel" ? `Cancel ${id}? A running job is stopped by the bridge.`
     : `Run ${id} again as a new job?`;
   if (!window.confirm(question)) return;
   try {
     const d = await api(`api/jobs/${encodeURIComponent(id)}/${action}`, {});
+    actionError("");
     notice(action === "cancel" ? `${id}: ${d.outcome}` : `Retry job: ${d.id} (${d.duplicate ? "already submitted" : d.status})`);
   } catch (error) {
-    notice(error.message, true);
+    notice("");
+    actionError(`${action === "cancel" ? "Cancel" : "Retry"} ${id} failed: ${error.message}`);
   }
   $("detail").close();
   render();
@@ -235,6 +243,7 @@ $("login").addEventListener("submit", async (event) => {
     await api("api/login", { token: $("token").value });
     $("token").value = "";
     $("login-error").textContent = "";
+    actionError("");
     render();
   } catch (error) {
     $("login-error").textContent = error.message;
@@ -243,6 +252,6 @@ $("login").addEventListener("submit", async (event) => {
 $("logout").addEventListener("click", async () => { await api("api/logout", {}).catch(() => {}); showLogin(); });
 $("filters").addEventListener("submit", (event) => event.preventDefault());
 $("filters").addEventListener("input", () => { offset = 0; render(); });
-window.addEventListener("hashchange", () => { offset = 0; notice(""); render(); });
+window.addEventListener("hashchange", () => { offset = 0; notice(""); actionError(""); render(); });
 setInterval(() => { if (!$("app").hidden && !$("detail").open && !document.hidden) render(); }, 5000);
 render();

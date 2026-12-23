@@ -81,7 +81,8 @@ There are no spacing tokens. Values are written in each rule.
 | Login form | `form#login` | password input, `role="alert"` error line |
 | Header and nav | `header`, `nav a` | hash links, default link style; the current page has `aria-current="page"`, bold with a thicker underline |
 | Bridge state | `span#bridge-state.up` / `.down` | "bridge up" or "bridge DOWN", set by the Overview view |
-| Notice | `p#notice.up` / `.down` | `role="status"`, action results and errors |
+| Notice | `p#notice.up` / `.down` | `role="status"`, successful action results and load errors |
+| Action error | `p#action-error.down` | `role="alert"`, a failed Cancel or Retry, with the action and job id |
 | Filters | `form#filters` | `#search`, `#agent`; re-renders on every input |
 | Stat tiles | `.tiles > .tile > b + span` | `.warn` adds a red border when a dead-letter, stale-parent or expired-lease count is above zero |
 | Hourly chart | `svg.bars` with `rect.bar-ok`, `rect.bar-bad` | 24 stacked bars, `7rem` tall, stretched to width; `aria-label` on the chart, `<title>` on each bar |
@@ -115,6 +116,10 @@ The status name is always printed, so colour is not the only signal.
   short summary of the view (counts, and bridge state on Overview). It is written only when
   the text changes. A repeated refresh error is also written once to the notice line.
 - Cancel and Retry ask with `window.confirm` first.
+- A failed Cancel or Retry stays in `p#action-error` until the next successful action,
+  a view change (nav) or a new sign in. A refresh, including a failing one, leaves it
+  alone. Clicking the current view's nav link is not a view change. There is no dismiss
+  button.
 - `[hidden]` is forced to `display: none` so it wins over `display: grid` and `flex`.
 
 ## Gaps seen while reading the code
@@ -124,4 +129,4 @@ Not checked in a browser and not changed here.
 - No custom focus, hover or disabled styles. Browser defaults apply.
 - A refresh moves focus to a new copy of the focused element, which a screen reader may
   read again.
-- The error from a failed Cancel or Retry is cleared by the refresh that follows it.
+- A job that fails to open writes to the notice line, which the next good refresh clears.
