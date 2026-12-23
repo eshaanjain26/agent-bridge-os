@@ -15,6 +15,15 @@ class Node {
       value: "", className: "" });
   }
   setAttribute(key, value) { this.attrs[key] = String(value); }
+  getAttribute(key) { return this.attrs[key] ?? null; }
+  removeAttribute(key) { delete this.attrs[key]; }
+  contains(other) { return other === this || this.children.some((c) => c instanceof Node && c.contains(other)); }
+  querySelectorAll(selector) {
+    assert.equal(selector, "[data-focus]");
+    const kids = this.children.filter((c) => c instanceof Node);
+    return kids.flatMap((c) => [...("data-focus" in c.attrs ? [c] : []), ...c.querySelectorAll(selector)]);
+  }
+  focus() { context.document.activeElement = this; }
   addEventListener(type, fn) { this.listeners[type] = fn; }
   append(...kids) { this.children.push(...kids.map((k) => k instanceof Node ? k : String(k))); }
   replaceChildren(...kids) { this.children = []; this.append(...kids); }
@@ -37,6 +46,15 @@ for (const [, tag, rest] of html.matchAll(/<(\w+)([^>]*\sid="[^"]+"[^>]*)>/g)) {
   ids[rest.match(/\sid="([^"]+)"/)[1]] = node;
 }
 
+const links = [...html.matchAll(/<a href="(#[^"]+)"/g)].map(([, href]) => {
+  const link = new Node("a");
+  link.setAttribute("href", href);
+  return link;
+});
+const current = () => links.filter((l) => l.getAttribute("aria-current") === "page")
+  .map((l) => l.getAttribute("href"));
+
+let tick;
 let cookie = "";
 let pending = 0;
 const requests = [];
@@ -47,9 +65,11 @@ process.on("unhandledRejection", (error) => errors.push(error));
 const context = {
   URLSearchParams,
   location: { hash: "" },
-  setInterval: () => 0,
+  setInterval: (fn) => { tick = fn; },
   document: {
     hidden: false,
+    activeElement: null,
+    querySelectorAll: (selector) => selector === "nav a" ? links : [],
     getElementById: (id) => ids[id] || null,
     createElement: (tag) => new Node(tag),
     createElementNS: (_ns, tag) => new Node(tag),
@@ -109,18 +129,38 @@ async function main() {
   assert.equal(ids["bridge-state"].textContent, "bridge up");
   assert.match(view(), /dead letters/);
   assert.equal(ids.view.all("rect").length, 48);
+  assert.equal(links.length, 6);
+  assert.deepEqual(current(), ["#overview"], "default view is marked current");
 
   const expected = { jobs: /dead-safe/, queue: /live/, agents: /claude.*ready/, dead: /dead-send/,
     stale: /parent/, overview: /Dead-letter reasons/ };
   for (const [name, pattern] of Object.entries(expected)) {
     await go(name);
     assert.match(view(), pattern, name);
+    assert.deepEqual(current(), [`#${name}`], name);
     assert.equal(ids.filters.hidden, !["jobs", "queue", "dead"].includes(name), name);
   }
 
   await go("jobs");
   assert.match(view(), /<b>x<\/b>/, "markup in an instruction stays text");
   assert.equal(ids.view.all("b").length, 0);
+
+  const refresh = async () => { tick(); await settle(); };
+  const before = button(ids.view, "dead-safe");
+  before.focus();
+  await refresh();
+  const after = button(ids.view, "dead-safe");
+  assert.notEqual(after, before, "refresh replaced the nodes");
+  assert.equal(context.document.activeElement, after, "focus follows the same job");
+  after.setAttribute("data-focus", "job:gone");
+  await refresh();
+  assert.equal(context.document.activeElement, ids.view, "a vanished row leaves focus on the view");
+  button(ids.view, "Newer").focus();
+  await refresh();
+  assert.equal(context.document.activeElement, ids.view, "a disabled button is not focused");
+  ids.search.focus();
+  await refresh();
+  assert.equal(context.document.activeElement, ids.search, "focus outside the view is untouched");
 
   const open = async (id) => {
     await fire(button(ids.view, id), "click");

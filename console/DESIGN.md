@@ -1,41 +1,44 @@
 # Console design notes
 
 Describes the UI as it is in `static/style.css`, `static/index.html` and `static/app.js`.
-It records what exists. It does not propose changes. Update it when those files change.
+It records what exists. Update it when those files change.
 
 Scope is the console only, not `static/` at the repository root or `dashboard/`.
 
 ## Principles visible in the code
 
-- Plain system UI. No web fonts, images, icons, framework or build step.
+- Plain system UI. No web fonts, images, framework or build step. The only icon is the
+  favicon, a blue square written into `index.html` as a `data:` URI.
 - Light and dark come from the browser (`color-scheme: light dark`). There are no
   background or text colour tokens and no theme switch.
 - All data is inserted as text nodes, never as HTML.
-- The server sends `Content-Security-Policy: default-src 'self'`, so styles and scripts
-  stay in their own files. Do not add inline `style` attributes or inline scripts.
+- The server sends `Content-Security-Policy: default-src 'self'` (plus `data:` for
+  images only, for the favicon), so styles and scripts stay in their own files. Do not add inline `style` attributes or inline scripts.
 
 ## Colour tokens
 
-Defined on `:root`. One value serves both light and dark.
+Defined on `:root`. The status colours have a second set under
+`@media (prefers-color-scheme: dark)`, because no single value reaches 4.5 on both
+white and a near-black page.
 
-| Token | Value | Used by |
-| --- | --- | --- |
-| `--line` | `#8884` (grey, about 27% opacity) | header rule, table rows, tiles, chart baseline, `pre` border |
-| `--ok` | `#2e8b57` | `.ok`, `.up`, `.bar-ok` |
-| `--bad` | `#c0392b` | `.dead_letter`, `.down`, `.tile.warn`, `.bar-bad` |
-| `--run` | `#2874c7` | `.running`, `button.link` |
+| Token | Light | Dark | Used by |
+| --- | --- | --- | --- |
+| `--line` | `#8884` (grey, about 27% opacity) | same | header rule, table rows, tiles, chart baseline, `pre` border |
+| `--ok` | `#257a4a` | `#4cc27f` | `.ok`, `.up`, `.bar-ok` |
+| `--bad` | `#c0392b` | `#ff7b6e` | `.dead_letter`, `.down`, `.tile.warn`, `.bar-bad` |
+| `--run` | `#2874c7` | `#62a8f0` | `.running`, `button.link` |
 
 Contrast of the status colours as text, calculated with the WCAG formula. The page
-background is the browser's, so `#121212` for dark is an assumption.
+and dialog backgrounds are the browser's, so `#121212` and `#1e1e1e` for dark are
+assumptions.
 
-| Token | On `#ffffff` | On `#121212` |
-| --- | --- | --- |
-| `--ok` | 4.25 | 4.41 |
-| `--bad` | 5.44 | 3.44 |
-| `--run` | 4.76 | 3.94 |
+| Token | On `#ffffff` | On `#121212` | On `#1e1e1e` |
+| --- | --- | --- | --- |
+| `--ok` | 5.30 | 8.32 | 7.41 |
+| `--bad` | 5.44 | 7.41 | 6.60 |
+| `--run` | 4.76 | 7.47 | 6.65 |
 
-WCAG AA asks for 4.5 on normal text. `--ok` is under it on both, `--bad` and `--run`
-are under it on dark.
+WCAG AA asks for 4.5 on normal text. `tests/test_console.py` checks every value above.
 
 ## Type
 
@@ -76,7 +79,7 @@ There are no spacing tokens. Values are written in each rule.
 | Component | Markup and class | Notes |
 | --- | --- | --- |
 | Login form | `form#login` | password input, `role="alert"` error line |
-| Header and nav | `header`, `nav a` | hash links, default link style, no active state |
+| Header and nav | `header`, `nav a` | hash links, default link style; the current page has `aria-current="page"`, bold with a thicker underline |
 | Bridge state | `span#bridge-state.up` / `.down` | "bridge up" or "bridge DOWN", set by the Overview view |
 | Notice | `p#notice.up` / `.down` | `role="status"`, action results and errors |
 | Filters | `form#filters` | `#search`, `#agent`; re-renders on every input |
@@ -104,6 +107,8 @@ The status name is always printed, so colour is not the only signal.
 
 - The view refreshes every 5 seconds. It pauses while the dialog is open, the tab is
   hidden or the app is signed out.
+- A refresh keeps keyboard focus on the same job link, pager button or table, matched
+  by `data-focus`. If that element is gone or disabled, focus moves to `main`.
 - Cancel and Retry ask with `window.confirm` first.
 - `[hidden]` is forced to `display: none` so it wins over `display: grid` and `flex`.
 
@@ -112,7 +117,6 @@ The status name is always printed, so colour is not the only signal.
 Not checked in a browser and not changed here.
 
 - No custom focus, hover or disabled styles. Browser defaults apply.
-- Nav does not mark the current page.
-- Each refresh replaces the view's nodes, so keyboard focus inside the view is likely lost.
-- The contrast shortfalls listed above.
-- There is no favicon, so a browser's `/favicon.ico` request will get a 401 or 404.
+- `main` is `aria-live="polite"` and is rebuilt on every refresh, so a screen reader may
+  announce the whole view every 5 seconds.
+- A refresh can reset the horizontal scroll position of a wide table.

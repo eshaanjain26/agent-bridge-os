@@ -42,12 +42,13 @@ const badge = (status) => el("span", { class: `badge ${status}` }, status);
 
 function table(heads, rows, empty) {
   if (!rows.length) return el("p", { class: "empty" }, empty);
-  return el("div", { class: "scroll" }, el("table", {},
+  return el("div", { class: "scroll", "data-focus": "table" }, el("table", {},
     el("thead", {}, el("tr", {}, heads.map((h) => el("th", {}, h)))),
     el("tbody", {}, rows.map((cells) => el("tr", {}, cells.map((c) => el("td", {}, c)))))));
 }
 
-const jobLink = (id) => el("button", { type: "button", class: "link", onclick: () => openJob(id) }, id);
+const jobLink = (id) => el("button",
+  { type: "button", class: "link", "data-focus": `job:${id}`, onclick: () => openJob(id) }, id);
 
 async function overview() {
   const d = await api("api/overview");
@@ -97,9 +98,11 @@ async function jobs(status) {
       `${j.attempts}/${j.max_attempts}`, j.error && j.status === "dead_letter" ? j.error : j.summary,
     ]), "No matching jobs."),
     el("p", { class: "pager" },
-      el("button", { type: "button", disabled: offset === 0 ? "" : false, onclick: turn(-PAGE) }, "Newer"),
+      el("button", { type: "button", "data-focus": "newer", disabled: offset === 0 ? "" : false,
+        onclick: turn(-PAGE) }, "Newer"),
       ` ${d.total ? offset + 1 : 0}-${Math.min(offset + PAGE, d.total)} of ${d.total} `,
-      el("button", { type: "button", disabled: offset + PAGE >= d.total ? "" : false, onclick: turn(PAGE) }, "Older")),
+      el("button", { type: "button", "data-focus": "older", disabled: offset + PAGE >= d.total ? "" : false,
+        onclick: turn(PAGE) }, "Older")),
   ];
 }
 
@@ -125,14 +128,35 @@ async function stale() {
 const VIEWS = { overview, agents, stale, jobs: () => jobs(""), queue: () => jobs("active"),
   dead: () => jobs("dead_letter") };
 
+// A refresh replaces the view's nodes, so put focus back on the matching new node.
+// If it is gone or disabled, focus stays on the view instead of dropping to the page.
+function swap(nodes) {
+  const view = $("view");
+  const active = document.activeElement;
+  const key = active && view.contains(active) ? active.getAttribute("data-focus") : null;
+  view.replaceChildren(...nodes);
+  if (!key) return;
+  const match = [...view.querySelectorAll("[data-focus]")].find((n) => n.getAttribute("data-focus") === key);
+  const target = match && match.getAttribute("disabled") === null ? match : view;
+  target.focus({ preventScroll: true });
+}
+
+function markCurrent(name) {
+  for (const link of document.querySelectorAll("nav a")) {
+    if (link.getAttribute("href") === `#${name}`) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
 async function render() {
   const name = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "overview";
   const mine = ++seq;
   $("filters").hidden = !["jobs", "queue", "dead"].includes(name);
+  markCurrent(name);
   try {
     const nodes = await VIEWS[name]();
     if (mine !== seq) return;
-    $("view").replaceChildren(...nodes.filter(Boolean));
+    swap(nodes.filter(Boolean));
     $("app").hidden = false;
     $("login").hidden = true;
     if ($("notice").className === "down") $("notice").textContent = "";

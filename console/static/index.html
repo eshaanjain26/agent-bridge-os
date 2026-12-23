@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent Bridge Console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232874c7'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -33,7 +34,7 @@
       <input id="search" type="search" placeholder="Search id or instruction" aria-label="Search">
       <input id="agent" placeholder="Agent" aria-label="Agent">
     </form>
-    <main id="view" aria-live="polite"></main>
+    <main id="view" aria-live="polite" tabindex="-1"></main>
     <dialog id="detail"></dialog>
   </div>
   <script src="app.js"></script>

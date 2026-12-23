@@ -228,6 +228,29 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(self.post("/api/jobs/live/cancel", url=url)[0], 403)
         self.assertEqual(self.bridge.calls, [])
 
+    def test_status_colours_meet_wcag_aa(self):
+        css = (ROOT / "console" / "static" / "style.css").read_text(encoding="utf-8")
+        light, dark = css.split("@media (prefers-color-scheme: dark)")
+
+        def luminance(colour):
+            parts = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            r, g, b = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in parts]
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        # White, and the dark page and dialog backgrounds browsers use.
+        for block, backgrounds in ((light, ("#ffffff",)), (dark, ("#121212", "#1e1e1e"))):
+            for token in ("--ok", "--bad", "--run"):
+                colour = re.search(token + r": (#[0-9a-f]{6});", block).group(1)
+                for background in backgrounds:
+                    low, high = sorted((luminance(colour), luminance(background)))
+                    ratio = (high + 0.05) / (low + 0.05)
+                    self.assertGreaterEqual(ratio, 4.5, (token, colour, background))
+
+    def test_favicon_is_inline_and_allowed_by_csp(self):
+        _, body, headers = call(self.url + "/")
+        self.assertIn('<link rel="icon" href="data:image/svg+xml,', body)
+        self.assertIn("img-src 'self' data:", headers["Content-Security-Policy"])
+
     def test_static_files_and_headers(self):
         for path in ("/", "/app.js", "/style.css"):
             status, _, headers = call(self.url + path)
