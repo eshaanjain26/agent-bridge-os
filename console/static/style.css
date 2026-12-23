@@ -1,10 +1,12 @@
-:root { color-scheme: light dark; --line: #8884; --ok: #2e8b57; --bad: #c0392b; --run: #2874c7; }
+:root { color-scheme: light dark; --line: #8884; --ok: #257a4a; --bad: #c0392b; --run: #2874c7; }
+@media (prefers-color-scheme: dark) { :root { --ok: #4cc27f; --bad: #ff7b6e; --run: #62a8f0; } }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; font: 14px/1.45 system-ui, sans-serif; }
 header { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; padding: .7rem 1rem; border-bottom: 1px solid var(--line); }
 nav { display: flex; flex-wrap: wrap; gap: .8rem; flex: 1; }
 main, #filters, #notice { padding: 0 1rem; }
+nav a[aria-current="page"] { font-weight: 700; text-decoration-thickness: 3px; }
 #filters { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .6rem; }
 input, button { font: inherit; padding: .35rem .6rem; }
 #login { max-width: 20rem; margin: 15vh auto; display: grid; gap: .6rem; padding: 0 1rem; }

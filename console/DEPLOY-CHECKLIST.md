@@ -30,7 +30,7 @@ test database (never the live queue), `BRIDGE_CONSOLE_READONLY=1`, a throwaway t
 - [ ] Open Overview, Jobs, Queue, Agents, Dead letters, Stale parents and one job detail.
 - [ ] Repeat at phone width.
 - [ ] Light and dark mode.
-- [ ] No console or CSP errors (a `/favicon.ico` 401 or 404 is expected).
+- [ ] No console or CSP errors, the tab shows the blue favicon, and no `/favicon.ico` request.
 - [ ] Keyboard: tab through, close the dialog with Escape, check focus after a refresh.
 
 ### Deploy on the Mac
