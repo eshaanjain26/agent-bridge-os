@@ -12,23 +12,24 @@ const [base, token, dir] = process.argv.slice(2);
 class Node {
   constructor(tag) {
     Object.assign(this, { tag, children: [], attrs: {}, listeners: {}, hidden: false, open: false,
-      value: "", className: "" });
+      value: "", className: "", scrollLeft: 0, writes: 0 });
   }
   setAttribute(key, value) { this.attrs[key] = String(value); }
   getAttribute(key) { return this.attrs[key] ?? null; }
   removeAttribute(key) { delete this.attrs[key]; }
   contains(other) { return other === this || this.children.some((c) => c instanceof Node && c.contains(other)); }
   querySelectorAll(selector) {
-    assert.equal(selector, "[data-focus]");
+    assert.match(selector, /^\[data-(focus|table)\]$/);
+    const name = selector.slice(1, -1);
     const kids = this.children.filter((c) => c instanceof Node);
-    return kids.flatMap((c) => [...("data-focus" in c.attrs ? [c] : []), ...c.querySelectorAll(selector)]);
+    return kids.flatMap((c) => [...(name in c.attrs ? [c] : []), ...c.querySelectorAll(selector)]);
   }
   focus() { context.document.activeElement = this; }
   addEventListener(type, fn) { this.listeners[type] = fn; }
   append(...kids) { this.children.push(...kids.map((k) => k instanceof Node ? k : String(k))); }
   replaceChildren(...kids) { this.children = []; this.append(...kids); }
   get textContent() { return this.children.map((c) => c instanceof Node ? c.textContent : c).join(""); }
-  set textContent(value) { this.children = [String(value)]; }
+  set textContent(value) { this.writes++; this.children = [String(value)]; }
   showModal() { this.open = true; }
   close() { this.open = false; }
   all(tag) {
@@ -161,6 +162,41 @@ async function main() {
   ids.search.focus();
   await refresh();
   assert.equal(context.document.activeElement, ids.search, "focus outside the view is untouched");
+
+  // Only the summary is a live region, and it is written only when its text changes.
+  assert.doesNotMatch(html.match(/<main[^>]*>/)[0], /aria-live|role=/);
+  assert.match(html, /<p id="summary"[^>]*role="status"/);
+  assert.match(ids.summary.textContent, /^\d+ matching jobs\.$/);
+  const writes = ids.summary.writes;
+  await refresh();
+  assert.equal(ids.summary.writes, writes, "unchanged summary is not rewritten");
+  await go("overview");
+  assert.match(ids.summary.textContent, /^Bridge up\. \d+ running/);
+  assert.equal(ids.summary.writes, writes + 1);
+
+  // A repeated refresh error is announced once.
+  const realFetch = context.fetch;
+  context.fetch = async () => { throw new Error("offline"); };
+  await refresh();
+  const errorWrites = ids.notice.writes;
+  await refresh();
+  assert.equal(ids.notice.textContent, "offline");
+  assert.equal(ids.notice.writes, errorWrites, "same error is not rewritten");
+  context.fetch = realFetch;
+  await refresh();
+  assert.equal(ids.notice.textContent, "");
+
+  // Horizontal scroll survives a refresh, but does not carry to another view.
+  await go("jobs");
+  const scroller = () => ids.view.querySelectorAll("[data-table]")[0];
+  const old = scroller();
+  old.scrollLeft = 120;
+  await refresh();
+  assert.notEqual(scroller(), old);
+  assert.equal(scroller().scrollLeft, 120, "table scroll is kept");
+  await go("queue");
+  assert.equal(scroller().scrollLeft, 0, "same columns in another view start at the left");
+  await go("jobs");
 
   const open = async (id) => {
     await fire(button(ids.view, id), "click");

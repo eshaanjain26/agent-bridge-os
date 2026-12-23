@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 const PAGE = 50;
 let offset = 0;
 let seq = 0;
+let shown = "";
 
 function el(tag, attrs, ...kids) {
   const node = document.createElement(tag);
@@ -42,7 +43,7 @@ const badge = (status) => el("span", { class: `badge ${status}` }, status);
 
 function table(heads, rows, empty) {
   if (!rows.length) return el("p", { class: "empty" }, empty);
-  return el("div", { class: "scroll", "data-focus": "table" }, el("table", {},
+  return el("div", { class: "scroll", "data-focus": "table", "data-table": heads.join("|") }, el("table", {},
     el("thead", {}, el("tr", {}, heads.map((h) => el("th", {}, h)))),
     el("tbody", {}, rows.map((cells) => el("tr", {}, cells.map((c) => el("td", {}, c)))))));
 }
@@ -72,7 +73,9 @@ async function overview() {
   });
   const chart = svg("svg", { class: "bars", viewBox: "0 0 240 100", preserveAspectRatio: "none",
     role: "img", "aria-label": "Finished jobs per hour" }, ...rects);
-  return [
+  const summary = `Bridge ${d.bridge.up ? "up" : "DOWN"}. ${d.counts.running} running, ` +
+    `${d.counts.queued} queued, ${d.counts.waiting} waiting, ${d.counts.dead_letter} dead letters.`;
+  return Object.assign([
     d.actions_disabled ? el("p", { class: "empty" }, `Actions off: ${d.actions_disabled}`) : null,
     el("div", { class: "tiles" },
       tile("running", d.counts.running), tile("queued", d.counts.queued), tile("waiting", d.counts.waiting),
@@ -84,7 +87,7 @@ async function overview() {
     el("h2", {}, "Dead-letter reasons"),
     table(["Reason", "Jobs"], Object.entries(d.dead_letter_reasons).sort((a, b) => b[1] - a[1])
       .map(([k, v]) => [k, String(v)]), "No dead letters."),
-  ];
+  ], { summary });
 }
 
 async function jobs(status) {
@@ -92,7 +95,7 @@ async function jobs(status) {
     agent: $("agent").value.trim(), status });
   const d = await api(`api/jobs?${params}`);
   const turn = (step) => () => { offset = Math.max(0, offset + step); render(); };
-  return [
+  return Object.assign([
     table(["Job", "Agent", "Kind", "Status", "Age", "Tries", "Summary"], d.jobs.map((j) => [
       jobLink(j.id), j.agent, j.kind, badge(j.status), since(j.created_at),
       `${j.attempts}/${j.max_attempts}`, j.error && j.status === "dead_letter" ? j.error : j.summary,
@@ -103,38 +106,49 @@ async function jobs(status) {
       ` ${d.total ? offset + 1 : 0}-${Math.min(offset + PAGE, d.total)} of ${d.total} `,
       el("button", { type: "button", "data-focus": "older", disabled: offset + PAGE >= d.total ? "" : false,
         onclick: turn(PAGE) }, "Older")),
-  ];
+  ], { summary: `${d.total} matching jobs.` });
 }
 
 async function agents() {
   const d = await api("api/agents");
-  return [table(["Agent", "Runner", "Running", "Queued", "OK 24h", "Dead 24h", "Avg ok run", "Last activity"],
+  return Object.assign([table(
+    ["Agent", "Runner", "Running", "Queued", "OK 24h", "Dead 24h", "Avg ok run", "Last activity"],
     d.agents.map((a) => [
       a.agent,
       !d.bridge_up ? "bridge down" : a.binary_found ? "ready" : a.configured ? "binary missing" : "not configured",
       String(a.running || 0), String(a.queued || 0), String(a.ok_24h || 0), String(a.dead_letter_24h || 0),
       age(a.avg_ok_secs), since(a.last_activity),
-    ]), "No agents yet.")];
+    ]), "No agents yet.")],
+    { summary: `${d.agents.length} agents${d.bridge_up ? "" : ", bridge down"}.` });
 }
 
 async function stale() {
   const d = await api("api/stale-parents");
-  return [table(["Parent", "Agent", "Status", "Age", "Chunks"], d.parents.map((p) => [
+  return Object.assign([table(["Parent", "Agent", "Status", "Age", "Chunks"], d.parents.map((p) => [
     jobLink(p.id), p.agent, badge(p.status), age(p.age_secs),
     Object.entries(p.children).map(([k, v]) => `${v} ${k}`).join(", ") || "none",
-  ]), "No parents older than one hour are waiting.")];
+  ]), "No parents older than one hour are waiting.")], { summary: `${d.parents.length} stale parents.` });
 }
 
 const VIEWS = { overview, agents, stale, jobs: () => jobs(""), queue: () => jobs("active"),
   dead: () => jobs("dead_letter") };
 
-// A refresh replaces the view's nodes, so put focus back on the matching new node.
-// If it is gone or disabled, focus stays on the view instead of dropping to the page.
-function swap(nodes) {
+// Writing the same text into a live region can make a screen reader repeat it.
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+// A refresh replaces the view's nodes, so put table scroll and focus back on the matching new
+// nodes. If the focused one is gone or disabled, focus stays on the view, not the page.
+function swap(nodes, sameView) {
   const view = $("view");
   const active = document.activeElement;
   const key = active && view.contains(active) ? active.getAttribute("data-focus") : null;
+  const tables = () => [...view.querySelectorAll("[data-table]")];
+  const scrolled = new Map(sameView
+    ? tables().map((t) => [t.getAttribute("data-table"), t.scrollLeft]) : []);
   view.replaceChildren(...nodes);
+  for (const t of tables()) t.scrollLeft = scrolled.get(t.getAttribute("data-table")) || 0;
   if (!key) return;
   const match = [...view.querySelectorAll("[data-focus]")].find((n) => n.getAttribute("data-focus") === key);
   const target = match && match.getAttribute("disabled") === null ? match : view;
@@ -156,12 +170,14 @@ async function render() {
   try {
     const nodes = await VIEWS[name]();
     if (mine !== seq) return;
-    swap(nodes.filter(Boolean));
+    swap(nodes.filter(Boolean), name === shown);
+    shown = name;
     $("app").hidden = false;
     $("login").hidden = true;
+    setText($("summary"), nodes.summary);
     if ($("notice").className === "down") $("notice").textContent = "";
   } catch (error) {
-    notice(error.message, true);
+    if ($("notice").textContent !== error.message) notice(error.message, true);
   }
 }
 
