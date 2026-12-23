@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -124,6 +125,14 @@ class ConsoleTest(unittest.TestCase):
         status, body, _ = call((url or self.url) + path, {}, headers)
         return status, json.loads(body)
 
+    def test_connection_burst_is_queued(self):
+        # Not serving yet, so every connection has to wait in the listen backlog.
+        server = make_server(Config({"BRIDGE_CONSOLE_PORT": "0"}))
+        self.addCleanup(server.server_close)
+        for _ in range(40):
+            client = socket.create_connection(server.server_address, timeout=2)
+            self.addCleanup(client.close)
+
     def test_auth_required(self):
         for path in ("/api/overview", "/api/jobs", "/api/jobs/live", "/api/agents", "/metrics"):
             self.assertEqual(call(self.url + path)[0], 401, path)
@@ -146,8 +155,31 @@ class ConsoleTest(unittest.TestCase):
 
     def test_login_rate_limit(self):
         headers = {"Content-Type": "application/json", "X-Bridge-Console": "1"}
-        codes = [call(self.url + "/api/login", {"token": "bad"}, headers)[0] for _ in range(11)]
-        self.assertEqual(codes[-1], 429)
+        url = self.url + "/api/login"
+        codes = [call(url, {"token": "bad"}, headers)[0] for _ in range(11)]
+        self.assertEqual(codes, [401] * 10 + [429])
+        status, _, reply = call(url, {"token": TOKEN}, headers)
+        self.assertEqual(status, 200)
+        session = {"Cookie": reply["Set-Cookie"].split(";")[0]}
+        self.assertEqual(call(self.url + "/api/jobs", headers=session)[0], 200)
+        self.assertEqual(call(url, {"token": "bad"}, headers)[0], 429)
+
+    def test_bearer_rate_limit(self):
+        url, bad = self.url + "/api/jobs", {"Authorization": "Bearer bad"}
+        with mock.patch("console.server.time.time", return_value=1000.0) as clock:
+            self.assertEqual([call(url, headers=bad)[0] for _ in range(11)], [401] * 10 + [429])
+            self.assertEqual(call(url, headers=AUTH)[0], 200)
+            self.assertEqual(self.post("/api/jobs/live/cancel")[0], 200)
+            self.assertEqual(len(self.bridge.calls), 1)
+            self.assertEqual(call(url, headers=bad)[0], 429)  # success does not reset the count
+            clock.return_value = 1061.0
+            self.assertEqual(call(url, headers=bad)[0], 401)
+
+    def test_limits_are_counted_separately(self):
+        headers = {"Content-Type": "application/json", "X-Bridge-Console": "1"}
+        for _ in range(11):
+            call(self.url + "/api/jobs", headers={"Authorization": "Bearer bad"})
+        self.assertEqual(call(self.url + "/api/login", {"token": "bad"}, headers)[0], 401)
 
     def test_csrf_and_host_checks(self):
         self.assertEqual(call(self.url + "/api/jobs/live/cancel", {}, AUTH)[0], 403)

@@ -56,22 +56,35 @@ class App:
         self.config = config
         self.store = Store(config.db)
         self.sessions = {}
-        self.fails = []
+        # Wrong sign-ins and wrong Bearer headers are counted separately.
+        self.fails = {"login": [], "bearer": []}
         self.lock = threading.Lock()
 
     def token_ok(self, candidate):
         return hmac.compare_digest(str(candidate).encode(), self.config.token.encode())
 
-    def login(self, token):
-        """(status, session id or None). Failed attempts are rate limited."""
+    def check_token(self, kind, candidate):
+        """200, 401 or 429. The right token always passes, so nobody can lock its owner out.
+
+        The limit therefore cannot stop guessing; the long random token does that.
+        """
+        if self.token_ok(candidate):
+            return 200
         now = time.time()
         with self.lock:
-            self.fails = [t for t in self.fails if t > now - 60]
-            if len(self.fails) >= FAILS_PER_MINUTE:
-                return 429, None
-            if not self.token_ok(token):
-                self.fails.append(now)
-                return 401, None
+            fails = self.fails[kind] = [t for t in self.fails[kind] if t > now - 60]
+            if len(fails) >= FAILS_PER_MINUTE:
+                return 429
+            fails.append(now)
+            return 401
+
+    def login(self, token):
+        """(status, session id or None). Failed attempts are rate limited."""
+        status = self.check_token("login", token)
+        if status != 200:
+            return status, None
+        now = time.time()
+        with self.lock:
             self.sessions = {k: v for k, v in self.sessions.items() if v > now}
             sid = secrets.token_urlsafe(32)
             self.sessions[sid] = now + SESSION_SECS
@@ -190,10 +203,16 @@ class Handler(BaseHTTPRequestHandler):
         return jar["bc_session"].value if "bc_session" in jar else ""
 
     def authorized(self):
+        """True if signed in. Otherwise the 401 or 429 reply is sent here."""
         header = self.headers.get("Authorization", "")
         if header.startswith("Bearer "):
-            return self.app.token_ok(header[7:].strip())
-        return self.app.session_ok(self.session_id())
+            status = self.app.check_token("bearer", header[7:].strip())
+        else:
+            status = 200 if self.app.session_ok(self.session_id()) else 401
+        if status != 200:
+            message = "too many attempts, wait a minute" if status == 429 else "unauthorized"
+            self.reply(status, {"error": message})
+        return status == 200
 
     def cookie(self, value, age):
         secure = "; Secure" if self.app.config.secure_cookie else ""
@@ -209,7 +228,7 @@ class Handler(BaseHTTPRequestHandler):
             name, ctype = FILES[url.path]
             return self.reply(200, (STATIC / name).read_text(encoding="utf-8"), ctype)
         if not self.authorized():
-            return self.reply(401, {"error": "unauthorized"})
+            return
         try:
             self.get_data(url)
         except sqlite3.Error as exc:
@@ -278,7 +297,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(status, {"error": message})
             return self.reply(200, {"ok": True}, cookie=self.cookie(sid, SESSION_SECS))
         if not self.authorized():
-            return self.reply(401, {"error": "unauthorized"})
+            return
         if path == "/api/logout":
             with self.app.lock:
                 self.app.sessions.pop(self.session_id(), None)
@@ -298,8 +317,13 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(404, {"error": "not found"})
 
 
+class Server(ThreadingHTTPServer):
+    # The default of 5 resets connections when a burst arrives at once.
+    request_queue_size = 128
+
+
 def make_server(config):
-    server = ThreadingHTTPServer((config.host, config.port), Handler)
+    server = Server((config.host, config.port), Handler)
     server.app = App(config)
     return server
 

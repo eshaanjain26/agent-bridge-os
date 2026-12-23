@@ -79,6 +79,22 @@ curl http://127.0.0.1:8770/healthz
 
 Stop it with `launchctl bootout gui/$(id -u)/com.agentbridge.console`.
 
+If the health check fails, the agent stays loaded and `KeepAlive` keeps restarting it. Roll
+back before trying again:
+
+```sh
+launchctl bootout gui/$(id -u)/com.agentbridge.console
+rm ~/Library/LaunchAgents/com.agentbridge.console.plist   # also discards the token
+```
+
+Then read `/tmp/bridge-console.err.log`. `/healthz` needs no token, so check that nothing else
+is on the port first (`lsof -nP -iTCP:8770 -sTCP:LISTEN`).
+
+After ten wrong tokens in a minute, further wrong ones get 429 instead of 401. Sign-in and
+`Authorization: Bearer` are counted separately. The right token is always accepted, so another
+local program cannot lock you out. This also means the limit does not stop guessing: keep the
+token long and random, as generated above.
+
 For access from your own devices, put it behind `tailscale serve` on its own HTTPS port
 (it expects to be at the site root, not under a path), then set
 `BRIDGE_CONSOLE_ALLOWED_HOSTS` to the tailnet host name and `BRIDGE_CONSOLE_SECURE_COOKIE=1`.

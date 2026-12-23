@@ -52,3 +52,6 @@ test database (never the live queue), `BRIDGE_CONSOLE_READONLY=1`, a throwaway t
 `launchctl bootout gui/$(id -u)/com.agentbridge.console`, then remove the plist. The console
 opens the queue read-only, so there is no data to restore. Cancels and retries already sent
 to the bridge stay in effect and are listed in the audit file.
+
+**Failed health check:** nothing rolls back on its own. The agent stays loaded and `KeepAlive`
+keeps restarting it, so run the rollback above, then read `/tmp/bridge-console.err.log`.
