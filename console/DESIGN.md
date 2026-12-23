@@ -118,11 +118,27 @@ The status name is always printed, so colour is not the only signal.
   the text changes. A repeated refresh error is also written once to the notice line.
 - Cancel and Retry ask with `window.confirm` first.
 - A failed Cancel, Retry or job open stays in `p#action-error` until it is dismissed, a
-  view change (nav), a new sign in or a successful Cancel or Retry. A refresh, including a
+  view change (nav), a new sign in or one of the cases below. A refresh, including a
   failing one, leaves it alone. Clicking the current view's nav link is not a view change.
-- A job that opens also clears an earlier open failure. It does not clear a failed Cancel
-  or Retry. The line holds one message, so a new failure replaces the last.
+- A job that opens clears an earlier open failure. It does not clear a failed Cancel or
+  Retry.
+- A successful Cancel or Retry clears a failed one from the same job open or an earlier one,
+  not from a newer one. A newer failure of the same kind replaces the last.
+- A Cancel or Retry that fails late (after a newer open or a view change) is shown beside
+  the other messages, separated by `; `. Only a success for the same job and action, Dismiss,
+  a new sign in or a view change clears it. A view change keeps it if it arrived under a
+  dialog that is still open.
+- One job and action has at most one failure on the line, from its newest attempt.
 - A failed open from a parent or chunk link closes the dialog, so the line can be seen.
+- Closing the dialog returns focus to the link for the job that was first opened, even if a
+  refresh replaced it, or to `main` if that link is gone. A parent or chunk link moves focus
+  to Close, because the link itself is replaced.
+- Only the latest open renders. A response is dropped, with no error line, after a newer
+  open, a view change, a sign-out, or closing the dialog that held the link.
+- A view change, including browser Back and Forward, closes an open job dialog.
+- A Cancel or Retry that returns after a newer job open leaves the dialog and focus alone. Its
+  failure still goes to the error line, which an open dialog covers until it closes. The line
+  is then written again so that it is announced.
 - Dismiss clears only that line, then moves focus to `main`.
 - `[hidden]` is forced to `display: none` so it wins over `display: grid` and `flex`.
 

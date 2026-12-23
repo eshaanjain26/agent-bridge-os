@@ -31,7 +31,11 @@ class Node {
   get textContent() { return this.children.map((c) => c instanceof Node ? c.textContent : c).join(""); }
   set textContent(value) { this.writes++; this.children = [String(value)]; }
   showModal() { this.open = true; }
-  close() { this.open = false; }
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.listeners.close?.();
+  }
   all(tag) {
     const kids = this.children.filter((c) => c instanceof Node);
     return kids.flatMap((c) => [...(c.tag === tag ? [c] : []), ...c.all(tag)]);
@@ -70,6 +74,7 @@ const context = {
   document: {
     hidden: false,
     activeElement: null,
+    body: new Node("body"),
     querySelectorAll: (selector) => selector === "nav a" ? links : [],
     getElementById: (id) => ids[id] || null,
     createElement: (tag) => new Node(tag),
@@ -317,6 +322,286 @@ async function main() {
   ids.detail.close();
   await fire(dismiss, "click");
   assert.equal(failed(), "");
+  context.fetch = realFetch;
+
+  // A refresh that lands while a job is open replaces the button that opened it.
+  ids.detail.close();
+  await go("jobs");
+  await open("dead-safe");
+  const replaced = button(ids.view, "dead-safe");
+  await vm.runInContext("render()", context);
+  assert.notEqual(button(ids.view, "dead-safe"), replaced);
+  // The stub does not move focus itself. A browser leaves it on the body here.
+  context.document.activeElement = context.document.body;
+  ids.detail.close();
+  assert.equal(context.document.activeElement, button(ids.view, "dead-safe"), "focus returns to the job");
+
+  // A link inside the dialog is removed by the content of the job it opens.
+  await open("dead-safe");
+  const chunk = vm.runInContext('jobLink("live")', context);
+  ids.detail.append(chunk);
+  chunk.focus();
+  await fire(chunk, "click");
+  assert.equal(context.document.activeElement, button(ids.detail, "Close"), "focus stays in the dialog");
+  ids.detail.close();
+  assert.equal(context.document.activeElement, button(ids.view, "dead-safe"),
+    "close returns to the first opener, not the linked job");
+
+  // A slow response must not render, reopen the dialog or move focus once it is stale.
+  const held = [];
+  const holding = (url, options) => new Promise((resolve) => {
+    held.push((response) => resolve(response || realFetch(url, options)));
+  });
+  const click = (node) => node.listeners.click({ preventDefault() {} });
+  const release = async (index, request, response) => {
+    held[index](response);
+    await request;
+    await settle();
+  };
+  await go("jobs");
+
+  // Two quick clicks answered out of order: the second job is shown and gets focus back.
+  context.fetch = holding;
+  const first = click(button(ids.view, "dead-safe"));
+  const second = click(button(ids.view, "live"));
+  await release(1, second);
+  await release(0, first);
+  assert.match(ids.detail.children[0].textContent, /^live /, "the older response does not render");
+  context.document.activeElement = context.document.body;
+  ids.detail.close();
+  assert.equal(context.document.activeElement, button(ids.view, "live"));
+
+  // Escape while a parent or chunk link loads, answered with success and then with failure.
+  for (const response of [undefined,
+    { status: 404, ok: false, json: async () => ({ error: "late by test" }) }]) {
+    context.fetch = realFetch;
+    await open("dead-safe");
+    held.length = 0;
+    context.fetch = holding;
+    const link = vm.runInContext('jobLink("live")', context);
+    ids.detail.append(link);
+    const late = click(link);
+    context.document.activeElement = context.document.body;
+    ids.detail.close();
+    await release(0, late, response);
+    assert.equal(ids.detail.open, false, "the dialog stays closed");
+    assert.equal(context.document.activeElement, button(ids.view, "dead-safe"));
+    assert.equal(failed(), "", "an abandoned open reports nothing");
+  }
+
+  // A view change (nav or browser Back) while a job opens, answered with success and then failure.
+  for (const response of [undefined,
+    { status: 404, ok: false, json: async () => ({ error: "late by test" }) }]) {
+    context.fetch = realFetch;
+    await go("jobs");
+    held.length = 0;
+    context.fetch = holding;
+    const late = click(button(ids.view, "dead-safe"));
+    context.fetch = realFetch;
+    await go("overview");
+    await release(0, late, response);
+    assert.equal(ids.detail.open, false, "no dialog over the new view");
+    assert.equal(failed(), "", "an abandoned open reports nothing");
+  }
+
+  // Back under an open dialog closes it, including while a link inside it loads.
+  await go("jobs");
+  await open("dead-safe");
+  held.length = 0;
+  context.fetch = holding;
+  const inner = vm.runInContext('jobLink("live")', context);
+  ids.detail.append(inner);
+  const abandoned = click(inner);
+  context.fetch = realFetch;
+  await go("overview");
+  assert.equal(ids.detail.open, false, "the view change closes the dialog");
+  await release(0, abandoned);
+  assert.equal(ids.detail.open, false, "the late link does not reopen it");
+  await go("jobs");
+
+  // A sign-out while the first open loads.
+  held.length = 0;
+  context.fetch = holding;
+  const signedOut = click(button(ids.view, "dead-safe"));
+  vm.runInContext("showLogin()", context);
+  await release(0, signedOut);
+  assert.equal(ids.detail.open, false, "no dialog over the login form");
+  context.fetch = realFetch;
+
+  // A Cancel that returns late must not close a newer dialog or move its focus. The action is
+  // answered here and never reaches the bridge.
+  ids.token.value = token;
+  await fire(ids.login, "submit");
+  const answers = [
+    { status: 200, ok: true, json: async () => ({ outcome: "cancelled" }) },
+    { status: 409, ok: false, json: async () => ({ error: "late by test" }) },
+  ];
+  let finish;
+  let finishOpen;
+  const slow = (answer, heldOpen) => (url, options) => {
+    if (url.endsWith("/cancel")) return new Promise((resolve) => { finish = () => resolve(answer); });
+    if (url === heldOpen) {
+      return new Promise((resolve) => { finishOpen = () => resolve(realFetch(url, options)); });
+    }
+    return realFetch(url, options);
+  };
+  for (const answer of answers) {
+    const message = answer.ok ? "" : "Cancel live failed: late by test";
+
+    // Closed, then another job opened.
+    await go("jobs");
+    context.fetch = slow(answer);
+    await open("live");
+    const acting = click(button(ids.detail, "Cancel job"));
+    ids.detail.close();
+    await open("dead-safe");
+    const focused = button(ids.detail, "Close");
+    focused.focus();
+    finish();
+    await acting;
+    await settle();
+    assert.equal(ids.detail.open, true, "the newer dialog stays open");
+    assert.match(ids.detail.children[0].textContent, /^dead-safe /);
+    assert.equal(context.document.activeElement, focused, "focus is not moved");
+    assert.equal(failed(), message, "a failure is still kept");
+    ids.detail.close();
+
+    // A link in the same dialog is still loading.
+    await go("jobs");
+    context.fetch = slow(answer, "api/jobs/dead-safe");
+    await open("live");
+    const link = vm.runInContext('jobLink("dead-safe")', context);
+    ids.detail.append(link);
+    const opening = click(link);
+    const pendingAct = click(button(ids.detail, "Cancel job"));
+    finish();
+    await pendingAct;
+    await settle();
+    assert.equal(ids.detail.open, true, "the dialog waits for the newer job");
+    finishOpen();
+    await opening;
+    await settle();
+    assert.match(ids.detail.children[0].textContent, /^dead-safe /);
+    assert.equal(failed(), message);
+    ids.detail.close();
+    context.fetch = realFetch;
+  }
+
+  // Late Cancel results against newer messages. Cancel on `live` is held, job `gone` fails to
+  // open and Retry is refused at once.
+  const refused = (error) => ({ status: 409, ok: false, json: async () => ({ error }) });
+  const ok = { status: 200, ok: true, json: async () => ({ outcome: "cancelled" }) };
+  const late = refused("late by test");
+  const lateText = "Cancel live failed: late by test";
+  const goneText = "Open gone failed: gone by test";
+  const scripted = async (url, options) => {
+    if (url === "api/jobs/live/cancel") return new Promise((resolve) => { finish = resolve; });
+    if (url === "api/jobs/gone") return refused("gone by test");
+    if (url === "api/jobs/dead-safe/retry") return refused("newer by test");
+    return realFetch(url, options);
+  };
+  const startCancel = async () => {
+    context.fetch = realFetch;
+    await go("jobs");
+    await fire(ids["dismiss-error"], "click");
+    context.fetch = scripted;
+    await open("live");
+    const acting = click(button(ids.detail, "Cancel job"));
+    ids.detail.close();
+    return async (answer) => {
+      finish(answer);
+      await acting;
+      await settle();
+    };
+  };
+  const failLink = async () => {
+    await open("dead-safe");
+    const link = vm.runInContext('jobLink("gone")', context);
+    ids.detail.append(link);
+    await fire(link, "click");
+  };
+
+  // A late success leaves a newer open failure and a newer Retry failure alone.
+  let answer = await startCancel();
+  await failLink();
+  await answer(ok);
+  assert.equal(failed(), goneText);
+
+  answer = await startCancel();
+  await open("dead-safe");
+  await fire(button(ids.detail, "Retry job"), "click");
+  await answer(ok);
+  assert.equal(failed(), "Retry dead-safe failed: newer by test");
+
+  // A late failure does not replace a newer open failure, or the other way round.
+  answer = await startCancel();
+  await failLink();
+  await answer(late);
+  assert.equal(failed(), `${lateText}; ${goneText}`);
+  answer = await startCancel();
+  await open("dead-safe");
+  await answer(late);
+  const link = vm.runInContext('jobLink("gone")', context);
+  ids.detail.append(link);
+  await fire(link, "click");
+  assert.equal(failed(), `${lateText}; ${goneText}`);
+
+  // Under a newer dialog it is written again on close, and a success there does not clear it.
+  answer = await startCancel();
+  await open("dead-safe");
+  await answer(late);
+  let writesBefore = ids["action-error"].writes;
+  ids.detail.close();
+  assert.equal(ids["action-error"].writes, writesBefore + 1, "announced after close");
+  assert.equal(failed(), lateText);
+
+  answer = await startCancel();
+  await open("dead-safe");
+  await answer(late);
+  // Answered here: test_console counts the calls that reach the bridge.
+  context.fetch = async (url, options) => url === "api/jobs/dead-safe/retry"
+    ? { status: 202, ok: true, json: async () => ({ id: "new-job", status: "queued" }) }
+    : realFetch(url, options);
+  await fire(button(ids.detail, "Retry job"), "click");
+  assert.equal(ids.detail.open, false);
+  assert.equal(failed(), lateText);
+
+  // Back under the dialog keeps it once. The next view change clears it.
+  answer = await startCancel();
+  await open("dead-safe");
+  await answer(late);
+  writesBefore = ids["action-error"].writes;
+  await go("overview");
+  assert.equal(ids.detail.open, false);
+  assert.equal(failed(), lateText);
+  assert.ok(ids["action-error"].writes > writesBefore);
+  await go("jobs");
+  assert.equal(failed(), "");
+  context.fetch = realFetch;
+
+  // Trying again after a late failure leaves one message for that job and action.
+  const againText = "Cancel live failed: again by test";
+  const failAgain = async () => {
+    await open("live");
+    const acting = click(button(ids.detail, "Cancel job"));
+    finish(refused("again by test"));
+    await acting;
+    await settle();
+  };
+  answer = await startCancel();
+  await open("dead-safe");
+  await answer(late);
+  ids.detail.close();
+  await failAgain();
+  assert.equal(failed(), againText);
+
+  // An older attempt that fails after a newer one is dropped.
+  answer = await startCancel();
+  const older = finish;
+  await failAgain();
+  finish = older;
+  await answer(late);
+  assert.equal(failed(), againText);
   context.fetch = realFetch;
 
   await fire(ids.logout, "click");

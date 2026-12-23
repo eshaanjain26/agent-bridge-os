@@ -4,6 +4,9 @@ const $ = (id) => document.getElementById(id);
 const PAGE = 50;
 let offset = 0;
 let seq = 0;
+// Only the latest job open may render. A newer open, a view change or a sign-out makes older
+// ones stale.
+let openSeq = 0;
 let shown = "";
 
 function el(tag, attrs, ...kids) {
@@ -30,6 +33,7 @@ async function api(path, body) {
 }
 
 function showLogin() {
+  openSeq++;
   $("app").hidden = true;
   $("login").hidden = false;
   if ($("detail").open) $("detail").close();
@@ -186,44 +190,93 @@ function notice(text, bad) {
   $("notice").className = bad ? "down" : "up";
 }
 
-// A failed Cancel, Retry or job open has its own line, which a refresh never touches. It stays
-// until it is dismissed, the view changes or a Cancel or Retry succeeds. A job that opens
-// also clears an earlier open failure, but not a failed Cancel or Retry.
-let openFailed = false;
-function actionError(text, fromOpen = false) {
-  openFailed = fromOpen;
+// Failed Cancels, Retries and job opens have their own line, which a refresh never touches. An
+// open failure is cleared by a job that opens. A failed Cancel or Retry is cleared by a success
+// from the same job open or a later one. One that returned late (after a newer open or view
+// change) is kept beside the others until a success for the same job and action. Dismiss and a
+// new sign-in clear the line. So does a view change, except for a late failure that only
+// arrived under an open dialog.
+let openError = "";
+let actError = { text: "", from: 0 };
+const lateErrors = new Map();
+// The line was written under an open dialog, where it is not announced.
+let covered = false;
+
+function drawErrors() {
+  const text = [actError.text, ...[...lateErrors.values()].map((e) => e.text), openError]
+    .filter(Boolean).join("; ");
+  covered = $("detail").open && text !== "";
   $("action-error").textContent = text;
   $("dismiss-error").hidden = !text;
 }
 
-async function act(id, action) {
+function clearErrors(keepUnseen) {
+  openError = "";
+  actError = { text: "", from: 0 };
+  for (const [key, late] of lateErrors) if (!(keepUnseen && late.unseen)) lateErrors.delete(key);
+  drawErrors();
+}
+
+// `from` is the job open that drew the button.
+async function act(id, action, from) {
   const question = action === "cancel" ? `Cancel ${id}? A running job is stopped by the bridge.`
     : `Run ${id} again as a new job?`;
   if (!window.confirm(question)) return;
+  const key = `${action} ${id}`;
   try {
     const d = await api(`api/jobs/${encodeURIComponent(id)}/${action}`, {});
-    actionError("");
+    lateErrors.delete(key);
+    // A late success must not clear a failure from a newer job open.
+    if (actError.from <= from) actError = { text: "", from: 0 };
+    drawErrors();
     notice(action === "cancel" ? `${id}: ${d.outcome}` : `Retry job: ${d.id} (${d.duplicate ? "already submitted" : d.status})`);
   } catch (error) {
     notice("");
-    actionError(`${action === "cancel" ? "Cancel" : "Retry"} ${id} failed: ${error.message}`);
+    const text = `${action === "cancel" ? "Cancel" : "Retry"} ${id} failed: ${error.message}`;
+    // One job and action has one message, from its newest attempt.
+    if (from === openSeq) {
+      lateErrors.delete(key);
+      actError = { key, text, from };
+    } else if (!(actError.key === key && actError.from > from) && !(lateErrors.get(key)?.from > from)) {
+      if (actError.key === key) actError = { text: "", from: 0 };
+      lateErrors.set(key, { text, from, unseen: $("detail").open });
+    }
+    drawErrors();
   }
-  $("detail").close();
+  // A newer open means the dialog shows another job, or is about to, so leave it and its focus.
+  if (from === openSeq) $("detail").close();
   render();
 }
 
+// The job link that opened the dialog. A refresh can replace that button while the job loads,
+// so the browser has nothing to return focus to on close.
+let opener = null;
+
 async function openJob(id) {
+  const mine = ++openSeq;
+  const fromDialog = $("detail").open;
+  if (!fromDialog) opener = id;
+  // Also stale if the link was in the dialog and the dialog has closed since. This reads
+  // `open` because the close event can arrive after the response.
+  const stale = () => mine !== openSeq || (fromDialog && !$("detail").open);
   let j;
   try { j = await api(`api/jobs/${encodeURIComponent(id)}`); }
   catch (error) {
+    if (stale()) return;
     // The line is behind the dialog, so close it when a parent or chunk link fails.
     $("detail").close();
-    actionError(`Open ${id} failed: ${error.message}`, true);
+    openError = `Open ${id} failed: ${error.message}`;
+    drawErrors();
     return;
   }
-  if (openFailed) actionError("");
+  if (stale()) return;
+  if (openError) {
+    openError = "";
+    drawErrors();
+  }
   const block = (title, text) => text ? [el("h3", {}, title), el("pre", {}, text)] : [];
-  const button = (label, action) => el("button", { type: "button", onclick: () => act(j.id, action) }, label);
+  const button = (label, action) => el("button", { type: "button", onclick: () => act(j.id, action, mine) }, label);
+  const close = el("button", { type: "button", onclick: () => $("detail").close() }, "Close");
   $("detail").replaceChildren(...[
     el("h2", {}, j.id, " ", badge(j.status)),
     el("p", {}, `${j.agent} · ${j.kind} · attempts ${j.attempts}/${j.max_attempts} · created ${since(j.created_at)}`),
@@ -231,7 +284,7 @@ async function openJob(id) {
     el("p", { class: "actions" },
       j.can_cancel ? button("Cancel job", "cancel") : null,
       j.can_retry ? button("Retry job", "retry") : null,
-      el("button", { type: "button", onclick: () => $("detail").close() }, "Close")),
+      close),
     j.can_retry || !["dead_letter", "cancelled"].includes(j.status) ? null
       : el("p", { class: "empty" }, `Retry blocked: ${j.retry_refusal}`),
     j.parent_id ? el("p", {}, "Parent: ", jobLink(j.parent_id)) : null,
@@ -245,7 +298,26 @@ async function openJob(id) {
     table(["When", "Event", "Detail"], j.events.map((e) => [since(e.ts), e.event, e.detail]), "No events."),
   ].filter(Boolean));
   if (!$("detail").open) $("detail").showModal();
+  // A parent or chunk link was just replaced, so put focus back inside the dialog.
+  else close.focus();
 }
+
+$("detail").addEventListener("close", () => {
+  for (const late of lateErrors.values()) late.unseen = false;
+  // Write the line again now that the dialog no longer hides it, so it is announced.
+  if (covered) {
+    covered = false;
+    const line = $("action-error");
+    const text = line.textContent;
+    line.textContent = text;
+  }
+  const active = document.activeElement;
+  // Leave focus alone if the browser already returned it somewhere outside the dialog.
+  if (active && active !== document.body && !$("detail").contains(active)) return;
+  const link = [...$("view").querySelectorAll("[data-focus]")]
+    .find((n) => n.getAttribute("data-focus") === `job:${opener}`);
+  (link || $("view")).focus({ preventScroll: true });
+});
 
 $("login").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -253,19 +325,28 @@ $("login").addEventListener("submit", async (event) => {
     await api("api/login", { token: $("token").value });
     $("token").value = "";
     $("login-error").textContent = "";
-    actionError("");
+    clearErrors();
     render();
   } catch (error) {
     $("login-error").textContent = error.message;
   }
 });
 $("dismiss-error").addEventListener("click", () => {
-  actionError("");
+  clearErrors();
   $("view").focus({ preventScroll: true });
 });
 $("logout").addEventListener("click", async () => { await api("api/logout", {}).catch(() => {}); showLogin(); });
 $("filters").addEventListener("submit", (event) => event.preventDefault());
 $("filters").addEventListener("input", () => { offset = 0; render(); });
-window.addEventListener("hashchange", () => { offset = 0; notice(""); actionError(""); render(); });
+// Back and Forward work under an open dialog and during a job open. Neither belongs to the new view.
+window.addEventListener("hashchange", () => {
+  openSeq++;
+  // Before the close, which marks late failures as seen.
+  clearErrors(true);
+  if ($("detail").open) $("detail").close();
+  offset = 0;
+  notice("");
+  render();
+});
 setInterval(() => { if (!$("app").hidden && !$("detail").open && !document.hidden) render(); }, 5000);
 render();
