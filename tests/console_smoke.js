@@ -1,0 +1,150 @@
+"use strict";
+// Runs console/static/app.js in a stub DOM against a running console server.
+// Usage: node console_smoke.js <base url> <token> <static dir>
+// Checks script behaviour only. It does not check layout, CSS or browser policy.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const [base, token, dir] = process.argv.slice(2);
+
+class Node {
+  constructor(tag) {
+    Object.assign(this, { tag, children: [], attrs: {}, listeners: {}, hidden: false, open: false,
+      value: "", className: "" });
+  }
+  setAttribute(key, value) { this.attrs[key] = String(value); }
+  addEventListener(type, fn) { this.listeners[type] = fn; }
+  append(...kids) { this.children.push(...kids.map((k) => k instanceof Node ? k : String(k))); }
+  replaceChildren(...kids) { this.children = []; this.append(...kids); }
+  get textContent() { return this.children.map((c) => c instanceof Node ? c.textContent : c).join(""); }
+  set textContent(value) { this.children = [String(value)]; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  all(tag) {
+    const kids = this.children.filter((c) => c instanceof Node);
+    return kids.flatMap((c) => [...(c.tag === tag ? [c] : []), ...c.all(tag)]);
+  }
+}
+
+// Only ids that exist in index.html resolve, so a mistyped id fails here.
+const ids = {};
+const html = fs.readFileSync(path.join(dir, "index.html"), "utf8");
+for (const [, tag, rest] of html.matchAll(/<(\w+)([^>]*\sid="[^"]+"[^>]*)>/g)) {
+  const node = new Node(tag);
+  node.hidden = /\shidden(\s|$)/.test(rest);
+  ids[rest.match(/\sid="([^"]+)"/)[1]] = node;
+}
+
+let cookie = "";
+let pending = 0;
+const requests = [];
+const windowListeners = {};
+const errors = [];
+process.on("unhandledRejection", (error) => errors.push(error));
+
+const context = {
+  URLSearchParams,
+  location: { hash: "" },
+  setInterval: () => 0,
+  document: {
+    hidden: false,
+    getElementById: (id) => ids[id] || null,
+    createElement: (tag) => new Node(tag),
+    createElementNS: (_ns, tag) => new Node(tag),
+  },
+  window: { addEventListener: (type, fn) => { windowListeners[type] = fn; }, confirm: () => true },
+  fetch: async (url, options = {}) => {
+    pending++;
+    requests.push(url);
+    try {
+      const response = await fetch(`${base}/${url}`,
+        { ...options, headers: { ...options.headers, Cookie: cookie } });
+      const set = response.headers.get("set-cookie");
+      if (set) cookie = set.split(";")[0];
+      const text = await response.text();
+      return { status: response.status, ok: response.ok, json: async () => JSON.parse(text) };
+    } finally {
+      pending--;
+    }
+  },
+};
+
+async function settle() {
+  for (let quiet = 0; quiet < 5;) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    quiet = pending ? 0 : quiet + 1;
+  }
+}
+
+const view = () => ids.view.textContent;
+const button = (root, label) => root.all("button").find((b) => b.textContent === label);
+const fire = async (node, type) => {
+  await node.listeners[type]({ preventDefault() {} });
+  await settle();
+};
+const go = async (name) => {
+  context.location.hash = `#${name}`;
+  windowListeners.hashchange();
+  await settle();
+  assert.equal(ids.notice.textContent, "", `${name} showed an error`);
+};
+
+async function main() {
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(dir, "app.js"), "utf8"), context, { filename: "app.js" });
+  await settle();
+  assert.equal(ids.login.hidden, false, "signed-out visit shows the login form");
+  assert.equal(ids.app.hidden, true);
+
+  ids.token.value = "wrong";
+  await fire(ids.login, "submit");
+  assert.equal(ids["login-error"].textContent, "wrong token");
+
+  ids.token.value = token;
+  await fire(ids.login, "submit");
+  assert.equal(ids.app.hidden, false, "app shows after sign in");
+  assert.equal(ids.login.hidden, true);
+  assert.equal(ids["bridge-state"].textContent, "bridge up");
+  assert.match(view(), /dead letters/);
+  assert.equal(ids.view.all("rect").length, 48);
+
+  const expected = { jobs: /dead-safe/, queue: /live/, agents: /claude.*ready/, dead: /dead-send/,
+    stale: /parent/, overview: /Dead-letter reasons/ };
+  for (const [name, pattern] of Object.entries(expected)) {
+    await go(name);
+    assert.match(view(), pattern, name);
+    assert.equal(ids.filters.hidden, !["jobs", "queue", "dead"].includes(name), name);
+  }
+
+  await go("jobs");
+  assert.match(view(), /<b>x<\/b>/, "markup in an instruction stays text");
+  assert.equal(ids.view.all("b").length, 0);
+
+  const open = async (id) => {
+    await fire(button(ids.view, id), "click");
+    assert.equal(ids.detail.open, true, id);
+    return ids.detail.textContent;
+  };
+  assert.match(await open("dead-unmarked"), /Retry blocked: payload is not marked/);
+  assert.equal(button(ids.detail, "Retry job"), undefined);
+
+  assert.doesNotMatch(await open("dead-safe"), /hunter2/);
+  await fire(button(ids.detail, "Retry job"), "click");
+  assert.equal(ids.notice.textContent, "Retry job: new-job (queued)");
+  assert.equal(ids.detail.open, false);
+
+  await open("live");
+  await fire(button(ids.detail, "Cancel job"), "click");
+  assert.equal(ids.notice.textContent, "live: cancelled");
+
+  await fire(ids.logout, "click");
+  assert.equal(ids.login.hidden, false);
+  assert.equal(ids.app.hidden, true);
+  assert.ok(requests.includes("api/logout"));
+  assert.deepEqual(errors, []);
+  console.log("smoke ok");
+}
+
+main().catch((error) => { console.error(error); process.exit(1); });

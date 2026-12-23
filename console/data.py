@@ -40,8 +40,14 @@ def _json(text):
 
 
 def retry_refusal(job):
-    """Why this job may not be retried by hand, or None. Default deny."""
-    payload = job.get("payload") or {}
+    """Why this job may not be retried by hand, or None. Default deny.
+
+    Whoever submits the job sets payload retryable and side_effect_free, both JSON true.
+    See "Marking a job safe to retry" in console/README.md.
+    """
+    payload = job.get("payload")
+    if not isinstance(payload, dict):
+        payload = {}
     if job["status"] not in ("dead_letter", "cancelled"):
         return "only dead-letter or cancelled jobs can be retried"
     if job.get("parent_id") or job.get("chunk_count") is not None:
