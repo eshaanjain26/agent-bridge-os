@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agentbridge.console</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-m</string>
+    <string>console.server</string>
+  </array>
+  <key>WorkingDirectory</key><string>/PATH/TO/agent-bridge-os</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>BRIDGE_CONSOLE_TOKEN</key><string>REPLACE_WITH_RANDOM_TOKEN</string>
+    <key>AGENT_BRIDGE_API_KEY</key><string>REPLACE_WITH_BRIDGE_KEY</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/tmp/bridge-console.err.log</string>
+</dict>
+</plist>
