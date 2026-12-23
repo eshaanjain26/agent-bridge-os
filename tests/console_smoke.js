@@ -262,6 +262,61 @@ async function main() {
   await fire(button(ids.detail, "Cancel job"), "click");
   assert.equal(failed(), "", "cleared by the next successful action");
   assert.equal(ids.notice.textContent, "live: cancelled");
+
+  // A job that fails to open stays on screen through refreshes and can be dismissed.
+  const dismiss = ids["dismiss-error"];
+  assert.match(html, /<button id="dismiss-error" type="button" hidden>Dismiss error<\/button>/);
+  assert.equal(dismiss.hidden, true, "no button without an error");
+  let broken = true;
+  context.fetch = async (url, options) => broken && url === "api/jobs/live"
+    ? { status: 404, ok: false, json: async () => ({ error: "gone by test" }) }
+    : refusingFetch(url, options);
+  const openError = "Open live failed: gone by test";
+  const failOpen = async () => {
+    await go("jobs");
+    await fire(button(ids.view, "live"), "click");
+    assert.equal(failed(), openError);
+    assert.equal(dismiss.hidden, false);
+    assert.equal(ids.detail.open, false);
+  };
+  await failOpen();
+  assert.equal(ids.notice.textContent, "", "not on the notice line");
+  await refresh();
+  await refresh();
+  assert.equal(failed(), openError, "kept by later refreshes");
+
+  ids.notice.textContent = "kept";
+  dismiss.focus();
+  await fire(dismiss, "click");
+  assert.equal(failed(), "", "dismissed");
+  assert.equal(dismiss.hidden, true);
+  assert.equal(ids.notice.textContent, "kept", "dismiss leaves the notice line");
+  assert.equal(context.document.activeElement, ids.view);
+
+  await failOpen();
+  await open("dead-safe");
+  assert.equal(failed(), "", "cleared by a successful open");
+  assert.equal(dismiss.hidden, true);
+
+  // A parent or chunk link sits in the dialog, which would cover the line.
+  await open("dead-safe");
+  const inside = vm.runInContext('jobLink("live")', context);
+  ids.detail.append(inside);
+  await fire(inside, "click");
+  assert.equal(ids.detail.open, false, "dialog closed so the error is visible");
+  assert.equal(failed(), openError);
+  await go("queue");
+  assert.equal(failed(), "", "cleared by a view change");
+  assert.equal(dismiss.hidden, true);
+
+  // Opening a job must not clear a failed Cancel or Retry.
+  refuse = true;
+  await attempt("dead-safe", "Retry job");
+  await open("dead-safe");
+  assert.equal(failed(), "Retry dead-safe failed: refused by test");
+  ids.detail.close();
+  await fire(dismiss, "click");
+  assert.equal(failed(), "");
   context.fetch = realFetch;
 
   await fire(ids.logout, "click");

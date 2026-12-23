@@ -186,10 +186,14 @@ function notice(text, bad) {
   $("notice").className = bad ? "down" : "up";
 }
 
-// A failed Cancel or Retry has its own line, which a refresh never touches. It stays until
-// the next successful action or a view change.
-function actionError(text) {
+// A failed Cancel, Retry or job open has its own line, which a refresh never touches. It stays
+// until it is dismissed, the view changes or a Cancel or Retry succeeds. A job that opens
+// also clears an earlier open failure, but not a failed Cancel or Retry.
+let openFailed = false;
+function actionError(text, fromOpen = false) {
+  openFailed = fromOpen;
   $("action-error").textContent = text;
+  $("dismiss-error").hidden = !text;
 }
 
 async function act(id, action) {
@@ -211,7 +215,13 @@ async function act(id, action) {
 async function openJob(id) {
   let j;
   try { j = await api(`api/jobs/${encodeURIComponent(id)}`); }
-  catch (error) { notice(error.message, true); return; }
+  catch (error) {
+    // The line is behind the dialog, so close it when a parent or chunk link fails.
+    $("detail").close();
+    actionError(`Open ${id} failed: ${error.message}`, true);
+    return;
+  }
+  if (openFailed) actionError("");
   const block = (title, text) => text ? [el("h3", {}, title), el("pre", {}, text)] : [];
   const button = (label, action) => el("button", { type: "button", onclick: () => act(j.id, action) }, label);
   $("detail").replaceChildren(...[
@@ -248,6 +258,10 @@ $("login").addEventListener("submit", async (event) => {
   } catch (error) {
     $("login-error").textContent = error.message;
   }
+});
+$("dismiss-error").addEventListener("click", () => {
+  actionError("");
+  $("view").focus({ preventScroll: true });
 });
 $("logout").addEventListener("click", async () => { await api("api/logout", {}).catch(() => {}); showLogin(); });
 $("filters").addEventListener("submit", (event) => event.preventDefault());

@@ -28,6 +28,7 @@ td:last-child { overflow-wrap: anywhere; }
 button.link { border: 0; background: none; color: var(--run); padding: 0; cursor: pointer; text-decoration: underline; text-align: left; }
 dialog { width: min(60rem, 95vw); max-height: 90vh; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: .4rem; padding: .6rem; max-height: 20rem; overflow: auto; }
+#dismiss-error { margin: 0 1rem .6rem; }
 .actions { display: flex; gap: .5rem; }
 .empty { opacity: .7; }
 /* Read by screen readers, not shown. */
