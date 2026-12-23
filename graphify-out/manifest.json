@@ -420,9 +420,9 @@
     "semantic_hash": ""
   },
   "console/server.py": {
-    "mtime": 1798029563.2941015,
-    "seen": 1798029564.43214,
-    "ast_hash": "db2f1ae1e150987bc5f961560518a208",
+    "mtime": 1798054367.937538,
+    "seen": 1798054370.865216,
+    "ast_hash": "87114175a19c08031f519c1b20196daa",
     "semantic_hash": ""
   },
   "console/static/app.js": {
@@ -444,15 +444,15 @@
     "semantic_hash": ""
   },
   "tests/test_console.py": {
-    "mtime": 1798029563.3445053,
-    "seen": 1798029564.4321501,
-    "ast_hash": "e49b463b0e2fb3f1c38d0331d44cd3a5",
+    "mtime": 1798054367.9381773,
+    "seen": 1798054370.865226,
+    "ast_hash": "31d6e44408fef9884885e10cbfde23ea",
     "semantic_hash": ""
   },
   "console/DEPLOY-CHECKLIST.md": {
-    "mtime": 1798029563.293699,
-    "seen": 1798029564.432155,
-    "ast_hash": "e904fc2a03cbbbbaa64695f8b472f499",
+    "mtime": 1798054367.8335805,
+    "seen": 1798054370.865231,
+    "ast_hash": "bf496032ce5ca51f3d07b2b6794f5004",
     "semantic_hash": ""
   },
   "console/DESIGN.md": {
@@ -462,9 +462,9 @@
     "semantic_hash": ""
   },
   "console/README.md": {
-    "mtime": 1798029563.244622,
-    "seen": 1798029564.4321558,
-    "ast_hash": "752c8c01be763ba395963f25caedb0ec",
+    "mtime": 1798054367.936972,
+    "seen": 1798054370.865232,
+    "ast_hash": "2fd13c79349f6ffc8bf16125daafee8c",
     "semantic_hash": ""
   },
   "console/static/index.html": {
