@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Bridge Console</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <form id="login" hidden>
+    <h1>Agent Bridge Console</h1>
+    <label for="token">Console token</label>
+    <input id="token" type="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+    <p id="login-error" role="alert"></p>
+  </form>
+  <div id="app" hidden>
+    <header>
+      <strong>Agent Bridge</strong>
+      <nav>
+        <a href="#overview">Overview</a>
+        <a href="#jobs">Jobs</a>
+        <a href="#queue">Queue</a>
+        <a href="#agents">Agents</a>
+        <a href="#dead">Dead letters</a>
+        <a href="#stale">Stale parents</a>
+      </nav>
+      <span id="bridge-state"></span>
+      <button id="logout" type="button">Sign out</button>
+    </header>
+    <p id="notice" role="status"></p>
+    <form id="filters" hidden>
+      <input id="search" type="search" placeholder="Search id or instruction" aria-label="Search">
+      <input id="agent" placeholder="Agent" aria-label="Agent">
+    </form>
+    <main id="view" aria-live="polite"></main>
+    <dialog id="detail"></dialog>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

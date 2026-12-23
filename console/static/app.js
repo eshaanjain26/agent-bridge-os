@@ -1,0 +1,208 @@
+"use strict";
+// All data is inserted as text nodes, never as HTML.
+const $ = (id) => document.getElementById(id);
+const PAGE = 50;
+let offset = 0;
+let seq = 0;
+
+function el(tag, attrs, ...kids) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (value !== false && value != null) node.setAttribute(key, value);
+  }
+  node.append(...kids.flat().filter((k) => k != null));
+  return node;
+}
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Bridge-Console": "1" },
+    body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && path !== "api/login") showLogin();
+  if (!response.ok) throw new Error(data.error || `request failed (${response.status})`);
+  return data;
+}
+
+function showLogin() {
+  $("app").hidden = true;
+  $("login").hidden = false;
+  if ($("detail").open) $("detail").close();
+}
+
+const age = (secs) => secs == null ? "" : secs < 90 ? `${Math.round(secs)}s`
+  : secs < 5400 ? `${Math.round(secs / 60)}m` : secs < 172800 ? `${Math.round(secs / 3600)}h`
+  : `${Math.round(secs / 86400)}d`;
+const since = (ts) => ts ? `${age(Date.now() / 1000 - ts)} ago` : "";
+const badge = (status) => el("span", { class: `badge ${status}` }, status);
+
+function table(heads, rows, empty) {
+  if (!rows.length) return el("p", { class: "empty" }, empty);
+  return el("div", { class: "scroll" }, el("table", {},
+    el("thead", {}, el("tr", {}, heads.map((h) => el("th", {}, h)))),
+    el("tbody", {}, rows.map((cells) => el("tr", {}, cells.map((c) => el("td", {}, c)))))));
+}
+
+const jobLink = (id) => el("button", { type: "button", class: "link", onclick: () => openJob(id) }, id);
+
+async function overview() {
+  const d = await api("api/overview");
+  $("bridge-state").textContent = d.bridge.up ? "bridge up" : "bridge DOWN";
+  $("bridge-state").className = d.bridge.up ? "up" : "down";
+  const tile = (label, value, warn) => el("div", { class: warn && value ? "tile warn" : "tile" },
+    el("b", {}, String(value)), el("span", {}, label));
+  const max = Math.max(1, ...d.hours_24h.map((h) => h.ok + h.failed));
+  const svg = (tag, attrs, ...kids) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    node.append(...kids);
+    return node;
+  };
+  const rects = d.hours_24h.flatMap((h, i) => {
+    const bad = (h.failed / max) * 100;
+    const good = (h.ok / max) * 100;
+    const bar = (kind, y, height) => svg("rect", { class: kind, x: i * 10 + 1, y, width: 8, height },
+      svg("title", {}, `${23 - i}h ago: ${h.ok} ok, ${h.failed} failed`));
+    return [bar("bar-bad", 100 - bad, bad), bar("bar-ok", 100 - bad - good, good)];
+  });
+  const chart = svg("svg", { class: "bars", viewBox: "0 0 240 100", preserveAspectRatio: "none",
+    role: "img", "aria-label": "Finished jobs per hour" }, ...rects);
+  return [
+    d.actions_disabled ? el("p", { class: "empty" }, `Actions off: ${d.actions_disabled}`) : null,
+    el("div", { class: "tiles" },
+      tile("running", d.counts.running), tile("queued", d.counts.queued), tile("waiting", d.counts.waiting),
+      tile("queue depth", d.queue_depth), tile("oldest queued", age(d.oldest_queued_secs)),
+      tile("dead letters", d.counts.dead_letter, true), tile("stale parents", d.stale_parents, true),
+      tile("expired leases", d.expired_leases, true), tile("ok, all time", d.counts.ok)),
+    el("h2", {}, "Finished per hour, last 24h (ok and failed)"),
+    chart,
+    el("h2", {}, "Dead-letter reasons"),
+    table(["Reason", "Jobs"], Object.entries(d.dead_letter_reasons).sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => [k, String(v)]), "No dead letters."),
+  ];
+}
+
+async function jobs(status) {
+  const params = new URLSearchParams({ limit: PAGE, offset, q: $("search").value,
+    agent: $("agent").value.trim(), status });
+  const d = await api(`api/jobs?${params}`);
+  const turn = (step) => () => { offset = Math.max(0, offset + step); render(); };
+  return [
+    table(["Job", "Agent", "Kind", "Status", "Age", "Tries", "Summary"], d.jobs.map((j) => [
+      jobLink(j.id), j.agent, j.kind, badge(j.status), since(j.created_at),
+      `${j.attempts}/${j.max_attempts}`, j.error && j.status === "dead_letter" ? j.error : j.summary,
+    ]), "No matching jobs."),
+    el("p", { class: "pager" },
+      el("button", { type: "button", disabled: offset === 0 ? "" : false, onclick: turn(-PAGE) }, "Newer"),
+      ` ${d.total ? offset + 1 : 0}-${Math.min(offset + PAGE, d.total)} of ${d.total} `,
+      el("button", { type: "button", disabled: offset + PAGE >= d.total ? "" : false, onclick: turn(PAGE) }, "Older")),
+  ];
+}
+
+async function agents() {
+  const d = await api("api/agents");
+  return [table(["Agent", "Runner", "Running", "Queued", "OK 24h", "Dead 24h", "Avg ok run", "Last activity"],
+    d.agents.map((a) => [
+      a.agent,
+      !d.bridge_up ? "bridge down" : a.binary_found ? "ready" : a.configured ? "binary missing" : "not configured",
+      String(a.running || 0), String(a.queued || 0), String(a.ok_24h || 0), String(a.dead_letter_24h || 0),
+      age(a.avg_ok_secs), since(a.last_activity),
+    ]), "No agents yet.")];
+}
+
+async function stale() {
+  const d = await api("api/stale-parents");
+  return [table(["Parent", "Agent", "Status", "Age", "Chunks"], d.parents.map((p) => [
+    jobLink(p.id), p.agent, badge(p.status), age(p.age_secs),
+    Object.entries(p.children).map(([k, v]) => `${v} ${k}`).join(", ") || "none",
+  ]), "No parents older than one hour are waiting.")];
+}
+
+const VIEWS = { overview, agents, stale, jobs: () => jobs(""), queue: () => jobs("active"),
+  dead: () => jobs("dead_letter") };
+
+async function render() {
+  const name = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "overview";
+  const mine = ++seq;
+  $("filters").hidden = !["jobs", "queue", "dead"].includes(name);
+  try {
+    const nodes = await VIEWS[name]();
+    if (mine !== seq) return;
+    $("view").replaceChildren(...nodes.filter(Boolean));
+    $("app").hidden = false;
+    $("login").hidden = true;
+    if ($("notice").className === "down") $("notice").textContent = "";
+  } catch (error) {
+    notice(error.message, true);
+  }
+}
+
+function notice(text, bad) {
+  $("notice").textContent = text;
+  $("notice").className = bad ? "down" : "up";
+}
+
+async function act(id, action) {
+  const question = action === "cancel" ? `Cancel ${id}? A running job is stopped by the bridge.`
+    : `Run ${id} again as a new job?`;
+  if (!window.confirm(question)) return;
+  try {
+    const d = await api(`api/jobs/${encodeURIComponent(id)}/${action}`, {});
+    notice(action === "cancel" ? `${id}: ${d.outcome}` : `Retry job: ${d.id} (${d.duplicate ? "already submitted" : d.status})`);
+  } catch (error) {
+    notice(error.message, true);
+  }
+  $("detail").close();
+  render();
+}
+
+async function openJob(id) {
+  let j;
+  try { j = await api(`api/jobs/${encodeURIComponent(id)}`); }
+  catch (error) { notice(error.message, true); return; }
+  const block = (title, text) => text ? [el("h3", {}, title), el("pre", {}, text)] : [];
+  const button = (label, action) => el("button", { type: "button", onclick: () => act(j.id, action) }, label);
+  $("detail").replaceChildren(...[
+    el("h2", {}, j.id, " ", badge(j.status)),
+    el("p", {}, `${j.agent} · ${j.kind} · attempts ${j.attempts}/${j.max_attempts} · created ${since(j.created_at)}`),
+    j.cancel_pending ? el("p", {}, "Cancel requested, waiting for the runner to stop.") : null,
+    el("p", { class: "actions" },
+      j.can_cancel ? button("Cancel job", "cancel") : null,
+      j.can_retry ? button("Retry job", "retry") : null,
+      el("button", { type: "button", onclick: () => $("detail").close() }, "Close")),
+    j.can_retry || !["dead_letter", "cancelled"].includes(j.status) ? null
+      : el("p", { class: "empty" }, `Retry blocked: ${j.retry_refusal}`),
+    j.parent_id ? el("p", {}, "Parent: ", jobLink(j.parent_id)) : null,
+    j.children.length ? table(["Chunk", "Job", "Status"],
+      j.children.map((c) => [String(c.chunk_index), jobLink(c.id), badge(c.status)]), "") : null,
+    ...block("Instruction", j.instruction),
+    ...block("Error", j.error),
+    ...block("Result", j.result ? JSON.stringify(j.result, null, 2) : ""),
+    ...block("Payload", JSON.stringify(j.payload, null, 2)),
+    el("h3", {}, "Events"),
+    table(["When", "Event", "Detail"], j.events.map((e) => [since(e.ts), e.event, e.detail]), "No events."),
+  ].filter(Boolean));
+  if (!$("detail").open) $("detail").showModal();
+}
+
+$("login").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("api/login", { token: $("token").value });
+    $("token").value = "";
+    $("login-error").textContent = "";
+    render();
+  } catch (error) {
+    $("login-error").textContent = error.message;
+  }
+});
+$("logout").addEventListener("click", async () => { await api("api/logout", {}).catch(() => {}); showLogin(); });
+$("filters").addEventListener("submit", (event) => event.preventDefault());
+$("filters").addEventListener("input", () => { offset = 0; render(); });
+window.addEventListener("hashchange", () => { offset = 0; notice(""); render(); });
+setInterval(() => { if (!$("app").hidden && !$("detail").open && !document.hidden) render(); }, 5000);
+render();
