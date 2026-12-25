@@ -344,7 +344,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _host_allowed(self):
+        # A web page can point its own domain at 127.0.0.1 and read this server (DNS
+        # rebinding). Allow this machine, Tailscale names, and any names you list.
+        host = (self.headers.get("Host") or "").lower()
+        name = re.sub(r":\d+$", "", host)
+        extra = os.environ.get("DASHBOARD_ALLOWED_HOSTS", "").lower().split(",")
+        return (name in ("127.0.0.1", "localhost", "[::1]") or name.endswith(".ts.net")
+                or host in [h.strip() for h in extra if h.strip()])
+
     def do_GET(self):
+        if not self._host_allowed():
+            return self._send(403, "host not allowed", "text/plain; charset=utf-8")
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
         if path in ("/dashboard", "/"):
             self._send(200, PAGE, "text/html; charset=utf-8")

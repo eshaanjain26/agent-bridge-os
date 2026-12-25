@@ -11,7 +11,8 @@
 ### Fixed
 - Damaged task file, unflushed writes, slow audit check, small connection backlog,
   claim cost on long backlogs, parent of a requeued sub-job, dashboard HTTP 500 on odd
-  job files.
+  job files, Gemini CLI refusing to run headless.
+- The old dashboard answers only to localhost, Tailscale names and listed hosts.
 
 ## 0.3.0 - 2026-12-20
 

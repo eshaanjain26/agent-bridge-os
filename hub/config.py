@@ -36,7 +36,8 @@ PRESETS = {
                     "cmd": ["claude", "-p", "--output-format", "stream-json", "--verbose"]},
     "codex-cli": {"type": "cli", "output": "codex-json",
                   "cmd": ["codex", "exec", "--json", "--skip-git-repo-check", "-"]},
-    "gemini-cli": {"type": "cli", "cmd": ["gemini"]},
+    # without --skip-trust it refuses to run headless in a folder it has not seen
+    "gemini-cli": {"type": "cli", "cmd": ["gemini", "--skip-trust"]},
     "remote": {"type": "remote", "specialty": "a worker on another machine pulls its jobs"},
 }
 # only these presets have no stored key, so their address is safe to change from the API

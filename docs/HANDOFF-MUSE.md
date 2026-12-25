@@ -36,8 +36,8 @@ Muse, you maintain this repository. Read this before your next change.
   `docs/HUB.md`.
 - The autopush job commits this checkout every 30 minutes. Pull `main` after the pull
   request merges, before it runs, so it does not push over or conflict with these changes.
-- `dashboard/dashboard_server.py` (port 8768) still has no Host check, so that your
-  tailnet link keeps working. It shows job summaries to anyone who can reach it.
-  Consider replacing it with the hub behind a token.
-- Not verified here: `codex-cli` and `gemini-cli` presets, every vendor API preset
-  (tested against a local fake), Docker image, macOS.
+- `dashboard/dashboard_server.py` (port 8768) has no sign-in. It answers only to
+  localhost, `*.ts.net` names and `DASHBOARD_ALLOWED_HOSTS`, and shows job summaries
+  to anyone who can reach it by one of those.
+- Not verified here: a signed-in `codex-cli` or `gemini-cli` run, every vendor API preset
+  (tested against a local fake), Tailscale access.

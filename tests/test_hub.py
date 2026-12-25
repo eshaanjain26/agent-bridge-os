@@ -1,4 +1,5 @@
 """The hub: provider failures, failover, outages, team runs, remote workers, visibility."""
+import http.client
 import json
 import os
 import shutil
@@ -447,6 +448,21 @@ class HardeningTest(unittest.TestCase):
         with mock.patch.object(dashboard_server, "JOBS_DIR", self.dir), \
                 mock.patch.object(dashboard_server, "fetch_json", return_value={}):
             self.assertEqual(dashboard_server.build_status()["counts"]["jobs_total"], 3)
+
+    def test_old_dashboard_refuses_unknown_host_names(self):
+        sys.path.insert(0, os.path.join(ROOT, "dashboard"))
+        import dashboard_server
+        server = dashboard_server.ThreadingHTTPServer(("127.0.0.1", 0), dashboard_server.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for host, code in (("127.0.0.1:8768", 200), ("localhost", 200),
+                           ("mac.tail0000.ts.net", 200), ("evil.example", 403),
+                           ("evil.ts.net.example", 403)):
+            connection = http.client.HTTPConnection(*server.server_address, timeout=5)
+            connection.request("GET", "/dashboard", headers={"Host": host})
+            self.assertEqual(connection.getresponse().status, code, host)
+            connection.close()
 
 
 if __name__ == "__main__":
