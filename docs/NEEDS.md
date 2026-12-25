@@ -10,7 +10,7 @@ Most urgent first:
 
 | Kind | Where it comes from | What you can do |
 | --- | --- | --- |
-| Unknown outcome | A hub job that died and is not safe to rerun | Record what you found, run it again with an override, dismiss |
+| Unknown outcome | A hub job or task that stopped and is not safe to rerun | Record what you found, run it again with an override, dismiss |
 | Approval | An agent asks over the API | Approve, deny, cancel, revoke before use |
 | Question | An agent asks over the API | Answer, cancel |
 | Failed job | Dead hub jobs, failed tasks | Retry, dismiss |
@@ -32,10 +32,24 @@ agent has to fetch its item and, for an approval, call `authorize` before acting
 - `worker` users can ask, authorize and write ledger events. They cannot decide.
   `member` users see none of this.
 
+## Retry safety for `/api/tasks`
+
+`POST /api/tasks` takes `retry_safe` (`true` or `false`, default `true`). A task
+with `false` that has been claimed once and then times out or reports a failure is
+marked `failed` with `outcome_unknown`. It is not requeued, moved to a fallback or
+retried by hand. While it is running, its title, brief and agent cannot be changed
+(changing them would start it again); abort it or send an update instead.
+
+## Cancelled work
+
+A job or task that is not retry safe and is cancelled after it started gets an
+unknown outcome item. You can record what you found or dismiss it. It can never be
+run again from here.
+
 ## Unknown outcomes and the override
 
-A dead job has an unknown outcome if it is not retry safe and was started at least
-once. The queue itself refuses to requeue it, so the Queue page's Retry (409),
+Work has an unknown outcome if it is not retry safe, was started at least once and
+stopped without completing. The queue itself refuses to requeue it, so the Queue page's Retry (409),
 Retry all failed (counted as `blocked`), the inbox's Retry and `bridgeq requeue`
 all leave it alone. Known failures retry as before.
 
@@ -48,7 +62,8 @@ POST /api/needs/<id>/override   {"confirm": true, "reason": "...",
 ```
 
 - Needs a signed-in admin or operator. `reason` and `request_id` are required.
-- `job_hash` covers the job's agent, title, payload, context and failure. If any
+- `job_hash` covers what would run (agent, title, payload or brief and updates) and
+  the failure. If any
   changed, or it failed again since the page was loaded, the answer is 409.
 - One override per item. Sending the same request again returns `duplicate: true`
   and runs nothing. A new failure makes a new item.
@@ -83,7 +98,9 @@ Writes need the `X-ABOS: 1` header, like the rest of the API.
 - **Act only on a 200 from `authorize`.** It works once. Anything else means stop.
 - A different action at `authorize` voids the approval. A new request for the same
   job and agent voids the earlier one.
-- Expired, denied, cancelled, and cancelled-job approvals are refused.
+- Expired, denied and cancelled approvals are refused. When the job or task that
+  asked fails or is cancelled, its unused approvals and questions are cancelled,
+  including before it is revived by a retry. Ask again with a new idempotency key.
 - Repeating a request or a decision changes nothing. A different one is a 409.
 - An action that looks like it holds a secret is rejected, not redacted.
 
@@ -107,9 +124,10 @@ Writes need the `X-ABOS: 1` header, like the rest of the API.
 - The hash chain detects edits, not someone who can rewrite the whole file.
 - Any `worker` token can act as any agent name. Tokens are not bound to agents.
 - Items are refreshed when the inbox is read. Nothing notifies you.
-- Tasks under `/api/tasks` have no retry safety flag. They are still requeued on a
-  lease timeout and can be retried by hand, as before.
-- A cancelled job that had already started gets no inbox item. It is only refused.
+- Tasks are retry safe unless the caller says otherwise, including ones created
+  before the flag existed.
+- `bridgeq requeue` does not cancel approvals held by this server. It only revives
+  jobs in the queue file it is pointed at.
 
 ## Provenance
 

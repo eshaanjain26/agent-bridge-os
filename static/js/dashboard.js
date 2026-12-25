@@ -49,7 +49,10 @@ function taskList(tasks) {
   const rows = shown.map((t) => [
     trace(t), el('span', {}, t.title + ' ', t.demo ? pill('demo') : null),
     t.requested_agent === t.agent ? t.agent : t.requested_agent + ' \u2192 ' + t.agent,
-    t.status === 'failed'
+    t.outcome_unknown
+      ? el('span', {}, pill(t.status), ' ', el('a', { href: '/needs', title: 'It may already have acted, so Retry is off.' },
+        'Outcome unknown: check it'))
+      : t.status === 'failed'
       ? el('span', {}, pill(t.status), ' ', el('button', { type: 'button', id: 'retry-' + t.id,
         onclick: act(async () => { await api('/api/tasks/' + t.id + '/retry', {}); await refresh(); }) }, 'Retry'))
       : pill(t.status),

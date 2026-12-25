@@ -174,7 +174,8 @@ class OverrideTest(Unknown):
         cancelled = self.hub.queue.submit({"agent": "xc", "title": "t", "retry_safe": False})
         self.hub.queue.claim("xc", "test")
         self.hub.queue.cancel(cancelled)
-        self.assertEqual(self.waiting(), [])
+        left = self.item(cancelled)                  # visible, but never runnable
+        self.assertEqual((left["kind"], left["actions"]), ("unknown_outcome", ["answer", "cancel"]))
         self.assertFalse(self.hub.queue.requeue(cancelled))
         state = self.hub.queue.state_hash(self.hub.queue.get(cancelled))
         self.assertFalse(self.hub.queue.requeue(cancelled, override=state))

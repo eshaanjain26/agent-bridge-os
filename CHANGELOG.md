@@ -10,6 +10,11 @@
 - Behaviour change: a dead job that is not retry safe and had started can no longer be
   requeued by Retry, Retry all failed or `bridgeq requeue`. It needs a confirmed
   override from the inbox, once, with a reason. `requeue-dead` now also returns `blocked`.
+- `/api/tasks` accepts `retry_safe` (default true). A started task with `false` that does
+  not complete is an unknown outcome: no requeue, failover or manual retry.
+- Cancelling started work that is not retry safe leaves an unknown outcome item.
+- Approvals and questions are cancelled when the job or task that asked fails or is
+  cancelled.
 
 ## Unreleased
 

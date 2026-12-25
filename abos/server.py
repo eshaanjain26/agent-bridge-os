@@ -356,6 +356,9 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, path):
         if path.startswith(hub_api.PREFIX):
             body = self._body(hub_api.MAX_BODY)
+            if path.endswith(("/requeue", "/requeue-dead")):
+                # a revived job must not inherit approvals from the run that ended
+                self.server.inbox.void_ended()
             status, reply = hub_api.post(self.server.hub, path, body, self.actor, self._viewer())
             route = path[len(hub_api.PREFIX):]
             if route != "trace" and not route.startswith("worker/"):
@@ -378,7 +381,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tasks":
             task = tasks.create(body.get("title"), body.get("agent"), body.get("fallbacks"),
                                 body.get("lease_seconds"), body.get("max_attempts"),
-                                brief=body.get("brief", ""))
+                                brief=body.get("brief", ""),
+                                retry_safe=body.get("retry_safe", True))
             return self._send(201, _public(task))
         if path == "/api/command":
             return self._send(200, command.run(store, tasks, self.server.vault.clean, body,
@@ -399,6 +403,7 @@ class Handler(BaseHTTPRequestHandler):
             task_id, action = match.groups()
             lease = body.get("lease_id")
             if action == "retry":
+                self.server.inbox.void_ended()
                 task = tasks.retry(task_id)
             elif action == "heartbeat":
                 task = tasks.heartbeat(task_id, lease)

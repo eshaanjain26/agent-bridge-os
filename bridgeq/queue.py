@@ -540,6 +540,16 @@ class Queue:
             "id", "agent", "title", "payload", "context", "after_ids", "retry_safe",
             "attempts", "reason", "started_at", "finished_at")]).encode()).hexdigest()
 
+    def unknown_cancelled(self):
+        """Every job cancelled after it may have acted, however old."""
+        con = self._connect()
+        try:
+            return [self._public(r) for r in con.execute(
+                "SELECT * FROM jobs WHERE status='dead' AND reason='canceled' AND retry_safe=0"
+                " AND started_at IS NOT NULL")]
+        finally:
+            con.close()
+
     def requeue(self, job_id, override=None):
         """Revive a dead job, plus anything that died only because of it.
 
@@ -569,7 +579,8 @@ class Queue:
                 reason = "dependency_failed: %s" % stack.pop()
                 for r in con.execute("SELECT id FROM jobs WHERE reason=?", (reason,)).fetchall():
                     con.execute("UPDATE jobs SET status='queued',reason=NULL,finished_at=NULL"
-                                " WHERE id=?", (r["id"],))
+                                " WHERE id=? AND (retry_safe=1 OR started_at IS NULL)",
+                                (r["id"],))
                     stack.append(r["id"])
             # A revived sub-job: its parent must wait for it again if it has not run yet.
             con.execute(

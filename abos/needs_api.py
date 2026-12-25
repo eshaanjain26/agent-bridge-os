@@ -44,38 +44,62 @@ class Inbox:
         # an item between a retry and the record of it
         self.lock = threading.RLock()
 
-    def _cancelled(self, job_id):
+    def _ended(self, job_id):
+        """The attempt that asked was cancelled or failed, so nothing it asked for may run."""
         job = self.engine.queue.get(job_id)
         task = self.tasks.store.tasks().get(job_id)
-        return bool(job and job["status"] == "dead" and job["reason"] == "canceled"
-                    or task and task["status"] == "aborted")
+        return bool(job and job["status"] == "dead"
+                    or task and task["status"] in ("aborted", "failed"))
+
+    def void_ended(self, job_ids=None):
+        """Cancel the unused approvals and questions of ended jobs. Dead leases are
+        expired first, so a job nobody has swept yet counts as ended."""
+        self.engine.queue.reap()
+        self.tasks.sweep()
+        for job_id in self.needs.open_jobs() if job_ids is None else job_ids:
+            if self._ended(job_id):
+                self.needs.cancel_job(job_id)
 
     # ---- sources ------------------------------------------------------
 
     def _hub_dead(self):
         jobs = self.engine.queue.list("dead", limit=SCAN)
         found = []
-        for job in jobs:
+        for job in [j for j in jobs if j["reason"] != "canceled"] \
+                + self.engine.queue.unknown_cancelled():
             reason = job["reason"] or ""
-            if reason == "canceled":
-                continue
             unknown = outcome_unknown(job)
+            if reason == "canceled":
+                detail = "Cancelled after it started. It may or may not have acted. " \
+                         "It cannot be run again from here."
+            else:
+                detail = ("It may or may not have acted. Check before doing it again. " if unknown
+                          else "") + "Reason: " + (reason or "not recorded")
             found.append(_item(
                 "unknown_outcome" if unknown else "dead_letter",
                 "dead:%s:%s" % (job["id"], job["finished_at"]), job["id"], job["agent"],
-                job["title"] or job["id"],
-                ("It may or may not have acted. Check before doing it again. " if unknown
-                 else "") + "Reason: " + (reason or "not recorded")))
+                job["title"] or job["id"], detail))
         return found, len(jobs) < SCAN
 
     def _task_dead(self):
         found = []
         for task in self.tasks.store.tasks().values():
-            if task["status"] != "failed" or task["demo"]:
+            unknown = bool(task.get("outcome_unknown"))
+            if task["demo"] or not (task["status"] == "failed"
+                                    or task["status"] == "aborted" and unknown):
                 continue
+            if task["status"] == "aborted":
+                detail = "Cancelled after it started. It may or may not have acted. " \
+                         "It cannot be run again from here."
+            elif unknown:
+                detail = "It may or may not have acted. Check before doing it again. " \
+                         "The attempt did not finish."
+            else:
+                detail = "Failed after %d attempts." % task["attempts"]
             found.append(_item(
-                "dead_letter", "dead:%s:%s" % (task["id"], task.get("finished")), task["id"],
-                task["agent"], task["title"], "Failed after %d attempts." % task["attempts"]))
+                "unknown_outcome" if unknown else "dead_letter",
+                "dead:%s:%s" % (task["id"], task.get("finished")), task["id"],
+                task["agent"], task["title"], detail))
         return found, True
 
     def _quota(self):
@@ -112,9 +136,7 @@ class Inbox:
         problems = []
         with self.lock:
             try:
-                for job_id in self.needs.open_jobs():
-                    if self._cancelled(job_id):
-                        self.needs.cancel_job(job_id)
+                self.void_ended()
             except Exception as error:
                 problems.append("Could not check for cancelled jobs (%s)." % type(error).__name__)
             for name, read in (("hub", self._hub_dead), ("tasks", self._task_dead),
@@ -130,25 +152,33 @@ class Inbox:
     # ---- reading ------------------------------------------------------
 
     def _overridable(self, item):
-        """The dead job behind an unknown-outcome item, if it may still be run again."""
-        if item["kind"] != "unknown_outcome" or item["source"] != "hub" \
-                or item["state"] not in ("pending", "answered"):
-            return None
-        job = self.engine.queue.get(item["job_id"])
-        if not job or job["reason"] == "canceled" or not outcome_unknown(job) \
-                or item["source_key"] != "dead:%s:%s" % (job["id"], job["finished_at"]) \
+        """(job_hash, what would run) if this unknown outcome may still be run again."""
+        if item["kind"] != "unknown_outcome" or item["source"] not in ("hub", "tasks") \
+                or item["state"] not in ("pending", "answered") \
                 or self.needs.overridden(item["id"]):
             return None
-        return job
+        if item["source"] == "tasks":
+            task = self.tasks.store.tasks().get(item["job_id"])
+            if not task or task["status"] != "failed" or not task.get("outcome_unknown") \
+                    or item["source_key"] != "dead:%s:%s" % (task["id"], task.get("finished")):
+                return None
+            notes = [task["title"], task.get("brief", "")] \
+                + [u["text"] for u in task.get("updates", [])]
+            return task_rules.state_hash(task), "\n".join(n for n in notes if n)
+        job = self.engine.queue.get(item["job_id"])
+        if not job or job["reason"] == "canceled" or not outcome_unknown(job) \
+                or item["source_key"] != "dead:%s:%s" % (job["id"], job["finished_at"]):
+            return None
+        payload = job["payload"] if isinstance(job["payload"], dict) else {}
+        return self.engine.queue.state_hash(job), str(payload.get("prompt") or "")
 
     def _decorate(self, item):
         item["actions"] = self._actions(item)
-        job = self._overridable(item)
-        if job:
-            payload = job["payload"] if isinstance(job["payload"], dict) else {}
+        runnable = self._overridable(item)
+        if runnable:
             item["actions"].append("override")
-            item["job_hash"] = self.engine.queue.state_hash(job)
-            item["job_prompt"] = self.ledger.clean(str(payload.get("prompt") or ""))[:4000]
+            item["job_hash"] = runnable[0]
+            item["job_prompt"] = self.ledger.clean(runnable[1])[:4000]
         return item
 
     def _actions(self, item):
@@ -231,9 +261,7 @@ class Inbox:
         item_id, decision = match.groups()
         if decision == "authorize":
             # checked here, not only on refresh: nobody may have looked since the cancel
-            job_id = self.needs.get(item_id)["job_id"]
-            if self._cancelled(job_id):
-                self.needs.cancel_job(job_id)
+            self.void_ended([self.needs.get(item_id)["job_id"]])
             return 200, self.needs.authorize(item_id, body.get("job_id"), body.get("agent"),
                                              body.get("action"), who)
         if decision in NOT_WIRED:
@@ -241,6 +269,12 @@ class Inbox:
         if decision in ("answer", "approve", "retry", "override") and not actor:
             raise Forbidden("This needs a sign-in. Set ABOS_TOKEN or add a user, then try again.")
         with self.lock:
+            if decision in ("approve", "answer"):
+                item = self.needs.get(item_id)
+                if item["source"] == "api":
+                    self.void_ended([item["job_id"]])
+            elif decision in ("retry", "override"):
+                self.void_ended()
             if decision == "approve" and self.needs.get(item_id)["requested_by"] == actor:
                 raise Forbidden("You cannot approve a request made with your own token. "
                                 "Give the agent its own worker user.")
@@ -254,9 +288,14 @@ class Inbox:
     def _override(self, item_id, body, actor):
         if body.get("confirm") is not True:
             raise NeedsError("Confirm that you want this to run again.")
-        job_hash = body.get("job_hash")
+        job_hash, request_id = body.get("job_hash"), str(body.get("request_id") or "").strip()
 
         def run(item):
+            if item["source"] == "tasks":
+                task = self.tasks.store.tasks().get(item["job_id"])
+                return bool(task) \
+                    and item["source_key"] == "dead:%s:%s" % (task["id"], task.get("finished")) \
+                    and self.tasks.override(task["id"], job_hash, request_id)
             job = self.engine.queue.get(item["job_id"])
             if not job or item["source"] != "hub" \
                     or item["source_key"] != "dead:%s:%s" % (job["id"], job["finished_at"]):
