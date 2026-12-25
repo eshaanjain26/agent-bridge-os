@@ -18,6 +18,10 @@
 - A `retry_safe` value that is not a boolean is now refused instead of read as safe.
 - Approvals and questions are cancelled when the job or task that asked fails or is
   cancelled.
+- `POST /api/tasks` takes an `idempotency_key`, so a double submit queues one task. The
+  dashboard form sends one.
+- The Command page no longer previews a requeue for a running task that is not retry safe;
+  the edit is refused at once.
 
 ## Unreleased
 

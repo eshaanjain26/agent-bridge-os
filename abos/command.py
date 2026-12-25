@@ -8,7 +8,7 @@ Every change is written to the audit log, which is what the orchestrator reads.
 import re
 
 from . import providers
-from .tasks import ACTIVE, TaskError
+from .tasks import ACTIVE, TaskError, check_editable
 
 HELP = ("Try: abort <task> | modify <task> to <new title> | brief <task>: <text> | "
         "reassign <task> to <agent> | update <task>: <note> | status [task]. "
@@ -146,6 +146,8 @@ def run(store, tasks, clean, body, actor=""):
                     "\n%s  %s on %s  %s" % (t["id"][:13], t["status"], t["agent"], t["title"])
                     for t in sorted(live, key=lambda t: t["created"])[-20:])
             return {"action": action, "done": True, "reply": reply}
+        if action in ("title", "brief", "agent"):
+            check_editable(task)     # never preview a requeue that confirm would refuse
         if body.get("confirm") is not True:
             return {"action": action, "done": False, "task": _brief_view(task),
                     "reply": _describe(action, task, value)}

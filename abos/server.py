@@ -379,11 +379,12 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             return self._send(200, key_action(store, match.group(1), match.group(2) or "set", body))
         if path == "/api/tasks":
-            task = tasks.create(body.get("title"), body.get("agent"), body.get("fallbacks"),
-                                body.get("lease_seconds"), body.get("max_attempts"),
-                                brief=body.get("brief", ""),
-                                retry_safe=body.get("retry_safe", True))
-            return self._send(201, _public(task))
+            task, created = tasks.create_once(
+                body.get("idempotency_key"), getattr(self, "actor", ""), body.get("title"),
+                body.get("agent"), body.get("fallbacks"), body.get("lease_seconds"),
+                body.get("max_attempts"), brief=body.get("brief", ""),
+                retry_safe=body.get("retry_safe", True))
+            return self._send(201 if created else 200, _public(task))
         if path == "/api/command":
             return self._send(200, command.run(store, tasks, self.server.vault.clean, body,
                                                getattr(self, "actor", "")))

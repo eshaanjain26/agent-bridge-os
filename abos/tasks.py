@@ -21,6 +21,17 @@ def may_have_acted(task):
     return not task.get("retry_safe", True) and bool(task.get("started"))
 
 
+def check_editable(task):
+    """Editing a running task queues it again, which some tasks must never do."""
+    if task["status"] == "leased" and may_have_acted(task):
+        raise TaskError("This task is running and is not safe to start again. "
+                        "Abort it, or send an update instead.")
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
 def state_hash(task):
     """What a person saw when they confirmed an override."""
     return hashlib.sha256(json.dumps([task.get(k) for k in (
@@ -51,6 +62,15 @@ class Tasks:
 
     def create(self, title, agent, fallbacks=None, lease_seconds=None, max_attempts=None, demo=False,
                brief="", retry_safe=True):
+        return self.create_once(None, "", title, agent, fallbacks, lease_seconds, max_attempts,
+                                demo, brief, retry_safe)[0]
+
+    def create_once(self, key, actor, title, agent, fallbacks=None, lease_seconds=None,
+                    max_attempts=None, demo=False, brief="", retry_safe=True):
+        """(task, created). The same person sending the same idempotency key again gets the
+        first task back as it is now; a different request under that key is refused."""
+        if key is not None and (not isinstance(key, str) or not key.strip() or len(key) > 120):
+            raise TaskError("idempotency_key must be text of 1 to 120 characters.")
         if not isinstance(retry_safe, bool):
             raise TaskError("retry_safe must be true or false.")
         title = str(title or "").strip()[:200]
@@ -58,7 +78,20 @@ class Tasks:
             raise TaskError("Title is required.")
         if not validate.is_agent(agent):
             raise TaskError("Unknown agent.")
+        brief = str(brief or "").strip()[:4000]
+        sent = None
+        if key is not None:
+            # hashes of what was sent, so a later config change is not a different request
+            sent = {"key": _digest([actor or "", key]),
+                    "body": _digest([title, agent, fallbacks, lease_seconds, max_attempts, demo,
+                                     brief, retry_safe])}
         with self.store.lock:
+            if sent:
+                for task in self.store.tasks().values():
+                    if task.get("request", {}).get("key") == sent["key"]:
+                        if task["request"]["body"] != sent["body"]:
+                            raise TaskError("That idempotency key was used for a different request.")
+                        return task, False
             cfg = self.store.config()["agents"][agent]
             chain = fallbacks if fallbacks is not None else cfg["fallbacks"]
             # A task may list its own agent; _next_agent never picks a tried one.
@@ -73,13 +106,15 @@ class Tasks:
                     "usage": {"source": "unavailable"}, "model": "", "demo": bool(demo),
                     "lease_seconds": _limit("lease_seconds", lease_seconds, cfg),
                     "max_attempts": _limit("max_attempts", max_attempts, cfg),
-                    "events": [], "brief": str(brief or "").strip()[:4000]}
+                    "events": [], "brief": brief}
+            if sent:
+                task["request"] = sent
             _event(task, "created", agent)
             tasks = self.store.tasks()
             tasks[task_id] = task
             self.store.save_tasks(tasks)
             self.store.audit("task.created", task=task_id, agent=agent)
-            return task
+            return task, True
 
     def claim(self, agent, task_id=None, demo=False, now=None):
         """Lease the oldest queued task for an agent. Returns None if nothing is claimable."""
@@ -190,9 +225,7 @@ class Tasks:
             self.sweep()
             tasks = self.store.tasks()
             task = self._open(tasks, task_id)
-            if task["status"] == "leased" and may_have_acted(task):
-                raise TaskError("This task is running and is not safe to start again. "
-                                "Abort it, or send an update instead.")
+            check_editable(task)
             changed = []
             if title is not None:
                 title = str(title).strip()[:200]

@@ -71,7 +71,7 @@ POST requests need `Content-Type: application/json` and `X-ABOS: 1`.
 
 | Call | Body |
 | --- | --- |
-| `POST /api/tasks` | `title`, `agent`, optional `brief`, `fallbacks`, `lease_seconds`, `max_attempts` |
+| `POST /api/tasks` | `title`, `agent`, optional `brief`, `fallbacks`, `lease_seconds`, `max_attempts`, `retry_safe`, `idempotency_key` |
 | `POST /api/claim` | `agent`. Returns the task, `lease.id` and a `context` pack, or `task: null` |
 | `POST /api/tasks/{id}/checkpoint` | `lease_id`, `summary`, optional `next` |
 | `POST /api/tasks/{id}/heartbeat` | `lease_id` |
@@ -80,6 +80,10 @@ POST requests need `Content-Type: application/json` and `X-ABOS: 1`.
 
 `usage` is `{"input_tokens", "output_tokens"}` (measured) or `{"input_chars", "output_chars"}`
 (estimate, characters / 4). Without it, usage is unavailable.
+
+Send an `idempotency_key` (up to 120 characters) with `POST /api/tasks` to make a retried or
+double submit safe: the same person sending the same request again gets 200 with the first
+task, and a different request under that key gets 409. Without a key, every call creates a task.
 
 ## Commands by chat or voice
 
