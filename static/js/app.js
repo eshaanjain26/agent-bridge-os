@@ -13,12 +13,13 @@ import { team } from './team.js';
 import { activity } from './activity.js';
 import { monitor } from './monitor.js';
 import { audit } from './audit.js';
+import { needs } from './needs.js';
 
 const PAGES = { '/': overview, '/setup': setup, '/mesh': mesh, '/dashboard': dashboard, '/diagrams': diagrams,
   '/context': context, '/command': command, '/chat': chat, '/queue': queue, '/team': team, '/activity': activity,
-  '/monitor': monitor, '/audit': audit };
+  '/monitor': monitor, '/audit': audit, '/needs': needs };
 const MEMBER_PAGES = ['/monitor', '/chat', '/team', '/queue', '/activity'];
-const LIVE = ['/', '/mesh', '/dashboard', '/command', '/queue', '/activity', '/monitor'];
+const LIVE = ['/', '/mesh', '/dashboard', '/command', '/queue', '/activity', '/monitor', '/needs'];
 const main = document.getElementById('main');
 let latest = 0; // only the newest render may touch the page
 
