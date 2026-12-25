@@ -18,6 +18,7 @@ LEASE_S = 60
 BEAT_S = 5.0
 MAX_OUTAGE_S = 24 * 3600
 MAX_BACKOFF_S = 900
+MOVE_AFTER_S = 300          # shorter waits are not worth moving queued work for
 MAX_PLAN_TASKS = 8
 MAX_PROMPT = 50_000
 CHAT_PRIORITY = 10
@@ -251,6 +252,18 @@ class Engine:
                 return name, sorted(tried)
         return None, []
 
+    def move_waiting(self):
+        """Hand unstarted work of agents that are out for a while to their fallbacks."""
+        resting, now = self.queue.cooldowns(), self.clock()
+        agents = self.config.agents()
+        for name, until in resting.items():
+            targets = [t for t in agents.get(name, {}).get("fallbacks", [])
+                       if t not in resting and agents.get(t, {}).get("enabled")]
+            if until - now < MOVE_AFTER_S or not targets:
+                continue
+            for job_id, target in self.queue.move_waiting(name, targets, "%s is out" % name):
+                self.trace.event(target, "failover", name, "moved before starting", job_id, "")
+
     def handle_error(self, job, token, error, attempt, agent):
         """Fail over, wait out an outage, retry, or dead-letter."""
         hub, run_id = meta(job), meta(job).get("run_id")
@@ -263,11 +276,13 @@ class Engine:
                 self.queue.release(job["id"], token, reason="hub_shutdown")
             return
         deferrals = hub.get("deferrals", 0)
-        outage = error.kind in ("rate_limited", "unavailable")
+        outage = error.kind in ("rate_limited", "unavailable", "exhausted")
         if outage:
             delay = error.retry_after or min(30 * 2 ** min(deferrals, 5), MAX_BACKOFF_S)
             self.queue.cooldown(name, delay)
         last_try = job["attempts"] >= job["max_attempts"]
+        if error.kind == "exhausted":
+            self.move_waiting()
         other, tried = self._fallback(job, agent)
         if other and job["retry_safe"] and (outage or error.kind == "fatal" or last_try):
             payload = dict(job["payload"] or {})
@@ -364,6 +379,7 @@ class Engine:
     def tick(self, spawn=True):
         """Start everything that can start now. Returns the claimed jobs."""
         claimed = []
+        self.move_waiting()
         for name, agent in self.config.agents().items():
             if agent["type"] == "remote":
                 continue

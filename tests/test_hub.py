@@ -148,6 +148,34 @@ class AdapterTest(Base):
         self.assertLess(time.monotonic() - started, 5)
 
 
+class LimitTest(Base):
+    def test_credit_and_quota_errors_are_told_apart_from_rate_limits(self):
+        self.assertEqual(adapters.classify(402, "pay").kind, "exhausted")
+        self.assertEqual(adapters.classify(429, "insufficient_quota").kind, "exhausted")
+        self.assertEqual(adapters.classify(429, "slow down").kind, "rate_limited")
+        delay = adapters.reset_delay("hit your limit, resets 7:50am (Europe/Paris)")
+        self.assertTrue(delay is None or 0 < delay <= 90030)
+
+    def test_queued_work_moves_off_an_agent_that_is_out(self):
+        self.agent("main", fallbacks=["spare"])
+        self.agent("spare")
+        ids = [self.engine.submit("main", "task %d" % n) for n in range(6)]
+        self.engine.queue.cooldown("main", 3600)
+        self.engine.move_waiting()
+        self.assertEqual({self.engine.queue.get(i)["agent"] for i in ids}, {"spare"})
+
+    def test_short_waits_and_missing_fallbacks_leave_work_queued(self):
+        self.agent("main", fallbacks=["spare"])
+        self.agent("spare")
+        self.agent("alone")
+        kept = [self.engine.submit(name, "x") for name in ("main", "alone")]
+        self.engine.queue.cooldown("main", 60)
+        self.engine.queue.cooldown("alone", 3600)
+        self.engine.move_waiting()
+        self.assertEqual([self.engine.queue.get(i)["agent"] for i in kept], ["main", "alone"])
+        self.assertEqual([self.engine.queue.get(i)["status"] for i in kept], ["queued", "queued"])
+
+
 class ConfigTest(Base):
     def test_api_cannot_choose_commands_or_move_a_stored_key(self):
         config = self.engine.config

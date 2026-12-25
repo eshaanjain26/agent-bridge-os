@@ -477,6 +477,32 @@ class Queue:
                 (agent, _dumps(payload), reason[:2000], job_id))
             return True
 
+    def move_waiting(self, agent, targets, reason, limit=500):
+        """Move hub jobs that have not started from one agent to others, in turn.
+        Returns (job id, new agent) pairs."""
+        moved = []
+        with self._tx() as con:
+            rows = con.execute(
+                "SELECT id,payload FROM jobs WHERE agent=? AND status='queued' AND attempts=0"
+                " AND retry_safe=1 ORDER BY priority DESC,created_at LIMIT ?",
+                (agent, limit)).fetchall()
+            for row in rows:
+                payload = json.loads(row["payload"])
+                hub = payload.get("hub") if isinstance(payload, dict) else None
+                if hub is None:
+                    continue
+                tried = set(hub.get("tried", [])) | {agent}
+                options = [t for t in targets if t not in tried]
+                if not options:
+                    continue
+                target = options[len(moved) % len(options)]
+                payload["hub"] = dict(hub, tried=sorted(tried), deferrals=0)
+                con.execute(
+                    "UPDATE jobs SET agent=?,payload=?,reason=?,not_before=0,cache_key=NULL"
+                    " WHERE id=?", (target, _dumps(payload), reason[:2000], row["id"]))
+                moved.append((row["id"], target))
+        return moved
+
     def set_priority(self, job_id, priority):
         with self._tx() as con:
             return con.execute(
