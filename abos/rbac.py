@@ -15,8 +15,8 @@ ROLES = {
     "member": {"own", "submit", "report"},
     "viewer": {"read"},
     "worker": {"read", "work", "report"},
-    "operator": {"read", "work", "submit", "audit", "report"},
-    "admin": {"read", "work", "submit", "audit", "admin", "report"},
+    "operator": {"read", "work", "submit", "audit", "report", "approve"},
+    "admin": {"read", "work", "submit", "audit", "admin", "report", "approve"},
 }
 
 
@@ -112,6 +112,10 @@ def permission_for(method, path):
         if path.startswith("/api/hub/"):
             return "hub-read"
         return "audit" if path.startswith("/api/audit") else "read"
+    if path in ("/api/needs", "/api/ledger") or re.match(r"^/api/needs/[\w-]+/authorize$", path):
+        return "work"
+    if re.match(r"^/api/needs/[\w-]+/(answer|approve|deny|cancel|retry|reassign|pause)$", path):
+        return "approve"
     if path == "/api/hub/trace":
         return "report"
     if path.startswith("/api/hub/worker/"):

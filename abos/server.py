@@ -18,6 +18,9 @@ from hub import api as hub_api
 from hub.engine import Engine, HubError
 
 from . import command, providers, rbac, validate, vault as context_pool, views
+from .ledger import Conflict, Ledger, LedgerError
+from .needs import Full, Needs, Refused, Unknown
+from .needs_api import Forbidden, Inbox, NotWired
 from .store import ROOT, Store
 from .tasks import TaskError, Tasks
 
@@ -214,6 +217,18 @@ class Handler(BaseHTTPRequestHandler):
             path = self.path.split("?", 1)[0]
             self._check_access(path)
             method(path)
+        except NotWired as error:
+            self._send(501, {"error": str(error), "wired": False})
+        except Forbidden as error:
+            self._send(403, {"error": str(error)})
+        except Unknown as error:
+            self._send(404, {"error": str(error)})
+        except (Conflict, Refused) as error:
+            self._send(409, {"error": str(error)})
+        except Full as error:
+            self._send(429, {"error": str(error)})
+        except LedgerError as error:
+            self._send(400, {"error": str(error)})
         except ApiError as error:
             self._send(error.status, {"error": str(error)})
         except command.CommandError as error:
@@ -275,6 +290,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, hub_api.get(self.server.hub, path, urlsplit(self.path).query,
                                                self._viewer()))
         tasks.sweep()
+        if path == "/api/needs" or path.startswith("/api/needs/") or path == "/api/ledger":
+            return self._send(200, self.server.inbox.get(path, urlsplit(self.path).query,
+                                                         self.actor, self.role))
         if path == "/api/health":
             full = views.health(store)
             if self.role == "member":       # the shared board is not theirs to see
@@ -346,6 +364,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(status, reply)
         body = self._body()
         store, tasks = self.server.store, self.server.tasks
+        if path == "/api/needs" or path.startswith("/api/needs/") or path == "/api/ledger":
+            status, reply = self.server.inbox.post(path, body, self.actor)
+            return self._send(status, reply)
         match = re.match(r"^/api/agents/(\w+)$", path)
         if match:
             return self._send(200, update_agent(store, match.group(1), body))
@@ -459,6 +480,9 @@ def make_server(port, data_dir=None):
     server.hub = Engine(server.store.dir,
                         lambda name: server.store.secrets().get(name, {}).get("key", ""),
                         lambda text: context_pool.redact(text, known()))
+    ledger = Ledger(os.path.join(store.dir, "needs.db"),
+                    lambda text: context_pool.redact(text, known() + [token]))
+    server.inbox = Inbox(Needs(ledger, store.audit), server.hub, server.tasks)
     return server
 
 
