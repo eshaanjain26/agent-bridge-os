@@ -137,7 +137,11 @@ class Queue:
 
         payload = spec.get("payload") or {}
         context = spec.get("context") or ""
-        retry_safe = bool(spec.get("retry_safe", True))
+        retry_safe = spec.get("retry_safe", True)
+        # "false" is truthy: guessing here could run something twice
+        if retry_safe not in (True, False, None):
+            raise ValueError("retry_safe must be true or false")
+        retry_safe = bool(retry_safe)
         cache_key = None
         # Caching is opt-in and never applies to work with side effects.
         if spec.get("cache") and retry_safe and not spec.get("allow_spawn") and not after:

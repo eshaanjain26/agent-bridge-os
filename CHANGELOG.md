@@ -15,6 +15,7 @@
 - Cancelling started work that is not retry safe leaves an unknown outcome item.
 - An override interrupted by a crash is settled from what the queue did, instead of
   leaving the item closed for good.
+- A `retry_safe` value that is not a boolean is now refused instead of read as safe.
 - Approvals and questions are cancelled when the job or task that asked fails or is
   cancelled.
 

@@ -130,8 +130,9 @@ Writes need the `X-ABOS: 1` header, like the rest of the API.
 - Items are refreshed when the inbox is read. Nothing notifies you.
 - Tasks are retry safe unless the caller says otherwise, including ones created
   before the flag existed.
-- `bridgeq requeue` does not cancel approvals held by this server. It only revives
-  jobs in the queue file it is pointed at.
+- `bridgeq requeue` revives a job without telling this server. An unused approval
+  survives that if nothing read it while the job was dead.
+- The page scripts are only checked as text. Nothing runs them in a browser.
 
 ## Provenance
 

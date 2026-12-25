@@ -285,9 +285,11 @@ def post(engine, path, body, actor="", viewer=None):
         priority = body.get("priority", 0)
         if isinstance(priority, bool) or not isinstance(priority, int) or not -100 <= priority <= 100:
             raise HubError("priority must be -100 to 100.")
+        if not isinstance(body.get("retry_safe", True), bool):
+            raise HubError("retry_safe must be true or false.")
         return 201, {"id": engine.submit(body.get("agent"), body.get("prompt"),
                                          body.get("title"), priority,
-                                         body.get("retry_safe") is not False, actor)}
+                                         body.get("retry_safe", True), actor)}
     if route == "runs":
         return 201, {"id": engine.start_run(
             body.get("goal"), body.get("orchestrator"), body.get("workers"),
