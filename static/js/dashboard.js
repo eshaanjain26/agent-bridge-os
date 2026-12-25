@@ -49,7 +49,11 @@ function taskList(tasks) {
   const rows = shown.map((t) => [
     trace(t), el('span', {}, t.title + ' ', t.demo ? pill('demo') : null),
     t.requested_agent === t.agent ? t.agent : t.requested_agent + ' \u2192 ' + t.agent,
-    pill(t.status), t.attempts + ' / ' + t.max_attempts,
+    t.status === 'failed'
+      ? el('span', {}, pill(t.status), ' ', el('button', { type: 'button', id: 'retry-' + t.id,
+        onclick: act(async () => { await api('/api/tasks/' + t.id + '/retry', {}); await refresh(); }) }, 'Retry'))
+      : pill(t.status),
+    t.attempts + ' / ' + t.max_attempts,
     el('span', {}, pill(t.usage.source), t.usage.input_tokens != null
       ? ' ' + number(t.usage.input_tokens + t.usage.output_tokens) + ' tokens' : '')]);
   return panel('Tasks and traceability', chips, table('Tasks',

@@ -6,10 +6,14 @@ import { mesh } from './mesh.js';
 import { dashboard } from './dashboard.js';
 import { diagrams } from './diagrams.js';
 import { context } from './context.js';
+import { chat } from './chat.js';
+import { queue } from './queue.js';
+import { team } from './team.js';
+import { activity } from './activity.js';
 
 const PAGES = { '/': overview, '/setup': setup, '/mesh': mesh, '/dashboard': dashboard, '/diagrams': diagrams,
-  '/context': context };
-const LIVE = ['/', '/mesh', '/dashboard'];
+  '/context': context, '/chat': chat, '/queue': queue, '/team': team, '/activity': activity };
+const LIVE = ['/', '/mesh', '/dashboard', '/queue', '/activity'];
 const main = document.getElementById('main');
 let latest = 0; // only the newest render may touch the page
 
@@ -23,7 +27,7 @@ const failure = (message) => el('div', { class: 'card alert', role: 'alert' },
 
 // True when the person has typed or picked something that a redraw would throw away.
 function unsaved() {
-  return [...main.querySelectorAll('input:not([type=checkbox])')].some((i) => i.value !== i.defaultValue) ||
+  return [...main.querySelectorAll('input:not([type=checkbox]), textarea')].some((i) => i.value !== i.defaultValue) ||
     [...main.querySelectorAll('select')].some((s) => s.selectedIndex > 0);
 }
 

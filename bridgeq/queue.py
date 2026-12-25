@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS jobs(
   created_at REAL NOT NULL, started_at REAL, finished_at REAL);
 CREATE INDEX IF NOT EXISTS jobs_pick ON jobs(agent, status, priority, created_at);
 CREATE INDEX IF NOT EXISTS jobs_parent ON jobs(parent_id);
+CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(agent, status, priority DESC, created_at);
 CREATE TABLE IF NOT EXISTS starts(agent TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS cooldown(agent TEXT PRIMARY KEY, until REAL);
 CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, result TEXT, created_at REAL);
@@ -191,9 +192,10 @@ class Queue:
                 return None
             busy = {r["lane"] for r in con.execute(
                 "SELECT lane FROM jobs WHERE status='leased' AND lane IS NOT NULL")}
+            # read lazily: a long backlog must not be loaded on every claim
             candidates = con.execute(
                 "SELECT * FROM jobs WHERE agent=? AND status='queued' AND not_before<=?"
-                " ORDER BY priority DESC, created_at, rowid", (agent, now)).fetchall()
+                " ORDER BY priority DESC, created_at, rowid", (agent, now))
             for job in candidates:
                 if job["lane"] is not None and job["lane"] in busy:
                     continue
@@ -400,6 +402,114 @@ class Queue:
                 for r in con.execute(
                     "SELECT * FROM jobs WHERE parent_id=? ORDER BY rowid", (job_id,))]
 
+    # ---- operator and router controls ---------------------------------
+
+    def owned(self, job_id, token):
+        """The leased job with its dependency and child results, or None."""
+        with self._tx() as con:
+            row = self._owned(con, job_id, token)
+            if not row:
+                return None
+            out = self._public(row)
+            out["dep_results"] = {}
+            for dep in out["after_ids"]:
+                d = con.execute("SELECT result FROM jobs WHERE id=?", (dep,)).fetchone()
+                out["dep_results"][dep] = json.loads(d["result"]) if d and d["result"] else None
+            out["child_results"] = self._children(con, job_id)
+            return out
+
+    def has_ready(self, agent):
+        """Cheap read-only check so idle pollers do not take the write lock."""
+        con = self._connect()
+        try:
+            return con.execute(
+                "SELECT 1 FROM jobs WHERE agent=? AND status='queued' AND not_before<=? LIMIT 1",
+                (agent, self.clock())).fetchone() is not None
+        finally:
+            con.close()
+
+    def cooldown(self, agent, seconds):
+        """Circuit breaker: no new claims for this agent for a while."""
+        with self._tx() as con:
+            con.execute("INSERT OR REPLACE INTO cooldown VALUES(?,?)",
+                        (agent, self.clock() + seconds))
+
+    def cooldowns(self):
+        con = self._connect()
+        try:
+            return {r["agent"]: r["until"] for r in con.execute(
+                "SELECT agent,until FROM cooldown WHERE until>?", (self.clock(),))}
+        finally:
+            con.close()
+
+    def defer(self, job_id, token, delay, payload, reason):
+        """Hand a job back because the provider is down. Costs no attempt and no
+        continuation; the caller decides when an outage has lasted too long."""
+        with self._tx() as con:
+            job = self._owned(con, job_id, token)
+            if not job:
+                return False
+            if not job["retry_safe"]:
+                self._kill(con, job_id, "not_retry_safe: %s" % reason)
+                return True
+            con.execute(
+                "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
+                "attempts=attempts-1,payload=? WHERE id=?",
+                (self.clock() + delay, reason[:2000], _dumps(payload), job_id))
+            return True
+
+    def reassign(self, job_id, token, agent, payload, reason):
+        """Fail over a leased job to another agent with fresh attempts."""
+        with self._tx() as con:
+            job = self._owned(con, job_id, token)
+            if not job or not job["retry_safe"]:
+                return False
+            con.execute(
+                "UPDATE jobs SET status='queued',agent=?,payload=?,reason=?,lease_token=NULL,"
+                "attempts=0,not_before=0,cache_key=NULL WHERE id=?",
+                (agent, _dumps(payload), reason[:2000], job_id))
+            return True
+
+    def set_priority(self, job_id, priority):
+        with self._tx() as con:
+            return con.execute(
+                "UPDATE jobs SET priority=? WHERE id=? AND status IN ('queued','waiting')",
+                (int(priority), job_id)).rowcount == 1
+
+    def cancel(self, job_id):
+        """Dead-letter an unfinished job and its unfinished sub-jobs."""
+        with self._tx() as con:
+            stack, done = [job_id], False
+            while stack:
+                current = stack.pop()
+                stack += [r["id"] for r in con.execute(
+                    "SELECT id FROM jobs WHERE parent_id=?", (current,))]
+                row = con.execute("SELECT status FROM jobs WHERE id=?", (current,)).fetchone()
+                if row and row["status"] in ("queued", "leased", "waiting"):
+                    self._kill(con, current, "cancelled")
+                    done = True
+            return done
+
+    def list(self, status=None, agent=None, limit=100, offset=0, where=None, value=None):
+        """Jobs, newest first; queued ones in the order they will run. `where` is
+        a fixed column expression chosen by code, never by a request."""
+        clauses, args = [], []
+        for column, wanted in (("status", status), ("agent", agent), (where, value)):
+            if column and wanted:
+                clauses.append("%s=?" % column)
+                args.append(wanted)
+        order = "priority DESC, created_at, rowid" if status == "queued" else \
+            "created_at DESC, rowid DESC"
+        con = self._connect()
+        try:
+            rows = con.execute(
+                "SELECT * FROM jobs%s ORDER BY %s LIMIT ? OFFSET ?"
+                % (" WHERE " + " AND ".join(clauses) if clauses else "", order),
+                args + [max(1, min(int(limit), 500)), max(0, int(offset))]).fetchall()
+            return [self._public(r) for r in rows]
+        finally:
+            con.close()
+
     # ---- DLQ / inspection ---------------------------------------------
 
     def requeue(self, job_id):
@@ -422,6 +532,10 @@ class Queue:
                     con.execute("UPDATE jobs SET status='queued',reason=NULL,finished_at=NULL"
                                 " WHERE id=?", (r["id"],))
                     stack.append(r["id"])
+            # A revived sub-job: its parent must wait for it again if it has not run yet.
+            con.execute(
+                "UPDATE jobs SET status='waiting' WHERE status='queued' AND id="
+                "(SELECT parent_id FROM jobs WHERE id=?)", (job_id,))
             return True
 
     def _public(self, row):

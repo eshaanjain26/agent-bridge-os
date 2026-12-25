@@ -13,6 +13,19 @@ No framework and no build step. Edit a file, restart `server.py`, reload the pag
 | `validate.py` | Every config rule and limit bound |
 | `providers.py` | Agent catalogue, CLI detection, live key checks |
 
+## Hub (`hub/`)
+
+| File | Owns |
+| --- | --- |
+| `engine.py` | Claiming, running, failover, team runs, judging |
+| `adapters.py` | One prompt on one agent: HTTP stream, command line tool, demo |
+| `config.py` | Presets and validation of `data/hub.json` |
+| `trace.py` | Steps, attempts, scores, leaderboard |
+| `api.py` | `/api/hub/` routes |
+| `remote.py`, `report.py` | Worker on another machine; reporting from outside agents |
+
+The queue itself is `bridgeq/queue.py`. Data lives in `data/hub.db`.
+
 ## Frontend (`static/`)
 
 | File | Owns |

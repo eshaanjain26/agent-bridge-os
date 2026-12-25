@@ -24,13 +24,29 @@ let redraw = async () => {};
 export const onRefresh = (fn) => { redraw = fn; };
 export const refresh = () => redraw();
 
+let asked = 0;
+function askToken() {
+  if (Date.now() - asked < 3000) return !!sessionStorage.getItem('abos-token');
+  const token = window.prompt('Access token (ABOS_TOKEN)');
+  asked = Date.now();
+  if (token) sessionStorage.setItem('abos-token', token.trim());
+  return !!token;
+}
+
 export async function api(path, body) {
   const options = body === undefined ? {} : {
     method: 'POST', body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json', 'X-ABOS': '1' } };
+  const send = () => {
+    const token = sessionStorage.getItem('abos-token');
+    if (token) options.headers = { ...options.headers, Authorization: 'Bearer ' + token };
+    return fetch(path, options);
+  };
   let reply, data;
   try {
-    reply = await fetch(path, options);
+    reply = await send();
+    // only when the server was started with ABOS_TOKEN
+    if (reply.status === 401 && askToken()) reply = await send();
     data = await reply.json();
   } catch (e) {
     throw new Error('Cannot reach the server. Check that server.py is still running.');

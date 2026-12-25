@@ -1,0 +1,7 @@
+.git
+data/
+**/__pycache__
+secrets.json
+.env
+*.log
+CURRENT-SETUP.md

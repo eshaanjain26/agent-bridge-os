@@ -15,6 +15,7 @@ class Store:
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         os.chmod(self.dir, 0o700)
         self.lock = threading.RLock()
+        self._verified = None  # audit file stamp already checked and found intact
         self._last_hash = self._read_last_hash()
         self.on_tasks = None  # called after every task save, see server.make_server
 
@@ -34,6 +35,9 @@ class Store:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             os.fchmod(handle.fileno(), 0o600)
             json.dump(value, handle, indent=2, sort_keys=True)
+            # Without this a power cut can leave an empty file behind the rename.
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, self.path(name))
 
     # config: always returns a complete, valid config; see validate.clean_config
@@ -77,7 +81,17 @@ class Store:
     # tasks
     def tasks(self):
         with self.lock:
-            return self._read("tasks.json", {})
+            try:
+                data = self._read("tasks.json", {})
+                if not isinstance(data, dict):
+                    raise ValueError("not an object")
+                return data
+            except ValueError:
+                # Keep the damaged file for recovery and keep serving.
+                aside = "tasks.json.corrupt-%d" % int(time.time() * 1000)
+                os.replace(self.path("tasks.json"), self.path(aside))
+                self.audit("tasks.quarantined", file=aside)
+                return {}
 
     def save_tasks(self, tasks):
         with self.lock:
@@ -109,12 +123,44 @@ class Store:
             row = {"ts": time.time(), "action": action, "prev": self._last_hash}
             row.update(fields)
             row["hash"] = _digest(row)
+            line = json.dumps(row, sort_keys=True) + "\n"
+            before = self._audit_stamp()
+            if before and not self._ends_with_newline():
+                line = "\n" + line  # a crash left half a row; do not glue onto it
             fd = os.open(self.path("audit.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps(row, sort_keys=True) + "\n")
+                handle.write(line)
             self._last_hash = row["hash"]
+            # our own append keeps an already verified log verified
+            if before is not None and before == self._verified:
+                self._verified = self._audit_stamp()
+
+    def _audit_stamp(self):
+        try:
+            info = os.stat(self.path("audit.jsonl"))
+        except FileNotFoundError:
+            return None
+        return info.st_ino, info.st_size, info.st_mtime_ns
+
+    def _ends_with_newline(self):
+        with open(self.path("audit.jsonl"), "rb") as handle:
+            if not handle.seek(0, os.SEEK_END):
+                return True
+            handle.seek(-1, os.SEEK_END)
+            return handle.read(1) == b"\n"
 
     def audit_intact(self):
+        """Verify the hash chain. Cached until the file changes under us, because
+        health is polled every few seconds and the log only grows."""
+        with self.lock:
+            stamp = self._audit_stamp()
+            if stamp is not None and stamp == self._verified:
+                return True
+            intact = self._verify_chain()
+            self._verified = stamp if intact else None
+            return intact
+
+    def _verify_chain(self):
         prev = ""
         for row in self.audit_rows():
             body = dict(row)
