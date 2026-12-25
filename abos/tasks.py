@@ -17,6 +17,13 @@ class TaskError(ValueError):
     pass
 
 
+def _assign(task, agent):
+    """Change who holds a task, and note when the earlier agent lost it."""
+    if agent != task["agent"]:
+        task.setdefault("released", {})[task["agent"]] = time.time()
+        task["agent"] = agent
+
+
 def may_have_acted(task):
     return not task.get("retry_safe", True) and bool(task.get("started"))
 
@@ -239,7 +246,8 @@ class Tasks:
                     raise TaskError("Unknown agent.")
                 if not self.store.config()["agents"][agent]["enabled"]:
                     raise TaskError("Agent is disabled.")
-                task["agent"], changed = agent, changed + ["agent"]
+                _assign(task, agent)
+                changed += ["agent"]
             if not changed:
                 raise TaskError("Nothing to change.")
             if task["status"] == "leased":
@@ -276,8 +284,8 @@ class Tasks:
             if task.get("outcome_unknown") or may_have_acted(task):
                 raise TaskError("The outcome of this task is unknown: it may already have acted. "
                                 "Retry is off. Check what happened, then see Needs you.")
-            task.update(status="queued", attempts=0, tried=[], lease=None,
-                        agent=task["requested_agent"])
+            task.update(status="queued", attempts=0, tried=[], lease=None)
+            _assign(task, task["requested_agent"])
             task.pop("finished", None)
             _event(task, "requeued", task["agent"], "manual retry")
             self.store.save_tasks(tasks)
@@ -330,7 +338,7 @@ class Tasks:
     def _move(self, task, agent, now):
         _event(task, "failover", agent, "from " + task["agent"], now)
         self.store.audit("task.failover", task=task["id"], agent=agent, source=task["agent"])
-        task["agent"] = agent
+        _assign(task, agent)
 
     def _requeue(self, task, now):
         task["lease"] = None

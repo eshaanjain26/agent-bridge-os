@@ -2,6 +2,8 @@
 
 ## Unreleased (needs you)
 
+- Failover and reassignment cancel what the earlier agent asked and had not used, and a
+  worker token can only supersede or tombstone ledger events it wrote itself.
 - Needs you page: questions, approvals, blocked agents, failed jobs and unknown outcomes,
   most urgent first, with a per-job transcript. See `docs/NEEDS.md`.
 - Append-only job event ledger and single-use approvals bound to the exact action.

@@ -36,6 +36,9 @@ agent has to fetch its item and, for an approval, call `authorize` before acting
   before this rule, whose name is not their agent, must be removed and added again.
 - When a job succeeds, fails or is cancelled, its unused approvals and unanswered
   questions are cancelled.
+- When a job fails over or is reassigned, the same happens to what the earlier agent
+  asked, even if that agent gets the job back later.
+- A `worker` can supersede or tombstone only the ledger events it wrote itself.
   `member` users see none of this.
 
 ## Retry safety for `/api/tasks`

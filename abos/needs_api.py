@@ -51,14 +51,39 @@ class Inbox:
         return bool(job and job["status"] in ("done", "dead")
                     or task and task["status"] in ("done", "aborted", "failed"))
 
+    def _lost(self, job_id):
+        """A test for items asked by an agent that has since lost this job, or None.
+        Getting the job back does not revive what was asked before it was lost."""
+        task = self.tasks.store.tasks().get(job_id)
+        job = None if task else self.engine.queue.get(job_id)
+        if task:
+            holder, released = task["agent"], task.get("released")
+        elif job and isinstance(job["payload"], dict):
+            holder, released = job["agent"], job["payload"].get("_released")
+        else:
+            return None
+        if not isinstance(released, dict) or not released:
+            return None
+
+        def lost(item):
+            at = released.get(item["agent"])
+            return isinstance(at, (int, float)) \
+                and (item["agent"] != holder or item["created"] <= at)
+        return lost
+
     def void_ended(self, job_ids=None):
-        """Cancel the unused approvals and questions of ended jobs. Dead leases are
-        expired first, so a job nobody has swept yet counts as ended."""
+        """Cancel the unused approvals and questions of ended jobs, and those of agents
+        that lost a job. Dead leases are expired first, so a job nobody has swept yet
+        counts as ended or moved."""
         self.engine.queue.reap()
         self.tasks.sweep()
         for job_id in self.needs.open_jobs() if job_ids is None else job_ids:
             if self._ended(job_id):
                 self.needs.cancel_job(job_id)
+            else:
+                lost = self._lost(job_id)
+                if lost:
+                    self.needs.cancel_job(job_id, only=lost)
 
     # ---- sources ------------------------------------------------------
 
@@ -242,13 +267,24 @@ class Inbox:
 
     # ---- writing ------------------------------------------------------
 
-    def post(self, path, body, actor):
-        """Returns (status, reply)."""
+    def _own_events_only(self, event_id, who, agent):
+        """A worker may only remove what it wrote itself, as the agent it still is."""
+        if not isinstance(event_id, str):
+            return                      # the ledger refuses it
+        rows = self.ledger.db.rows("SELECT actor,agent FROM events WHERE event_id=?", event_id)
+        if rows and (rows[0]["actor"] != self.ledger.clean(who)[:60]
+                     or rows[0]["agent"] not in ("", agent)):
+            raise Forbidden("This token may only supersede events it wrote.")
+
+    def post(self, path, body, actor, agent=None):
+        """Returns (status, reply). `agent` is set for workers only."""
         who = actor or "local"
         if path == "/api/ledger":
             kind = body.get("type")
             if isinstance(kind, str) and kind.startswith(RESERVED):
                 raise Forbidden("That event type is written by the inbox only.")
+            if agent is not None and body.get("supersedes") is not None:
+                self._own_events_only(body["supersedes"], who, agent)
             event = self.ledger.append(
                 body.get("job_id"), kind, who, body.get("agent", ""), body.get("payload"),
                 body.get("event_id"), body.get("occurred_at"), body.get("supersedes"))

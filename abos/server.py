@@ -394,7 +394,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._only_as(body.get("agent"))
             elif path == "/api/ledger" and body.get("agent"):
                 self._only_as(body.get("agent"))
-            status, reply = self.server.inbox.post(path, body, self.actor)
+            status, reply = self.server.inbox.post(path, body, self.actor, self.agent)
             return self._send(status, reply)
         match = re.match(r"^/api/agents/(\w+)$", path)
         if match:

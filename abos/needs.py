@@ -407,13 +407,15 @@ class Needs:
             "SELECT DISTINCT job_id FROM items WHERE source='api' AND consumed_at IS NULL "
             "AND state IN ('pending','approved')")]
 
-    def cancel_job(self, job_id, actor="system"):
-        """The job ended: nothing it asked for may run."""
+    def cancel_job(self, job_id, actor="system", only=None):
+        """The job ended, or changed hands: what it asked for may not run.
+        `only` picks the items, by row; without it all of them go."""
         with self.db.tx() as con:
             for row in con.execute(
                     "SELECT * FROM items WHERE job_id=? AND source='api' AND consumed_at IS NULL "
                     "AND state IN ('pending','approved')", (job_id,)).fetchall():
-                self._set(con, dict(row), "cancelled", "decision.cancelled", actor)
+                if only is None or only(row):
+                    self._set(con, dict(row), "cancelled", "decision.cancelled", actor)
 
     # ---- reading ------------------------------------------------------
 

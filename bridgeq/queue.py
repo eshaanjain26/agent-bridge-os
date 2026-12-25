@@ -485,6 +485,11 @@ class Queue:
             job = self._owned(con, job_id, token)
             if not job or not job["retry_safe"]:
                 return False
+            if agent != job["agent"]:       # note when the earlier agent lost it
+                released = (payload or {}).get("_released")
+                released = dict(released) if isinstance(released, dict) else {}
+                released[job["agent"]] = self.clock()
+                payload = dict(payload or {}, _released=released)
             con.execute(
                 "UPDATE jobs SET status='queued',agent=?,payload=?,reason=?,lease_token=NULL,"
                 "attempts=0,not_before=0,cache_key=NULL WHERE id=?",
