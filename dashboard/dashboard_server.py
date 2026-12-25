@@ -78,7 +78,9 @@ def read_json_files(d):
     for f in sorted(glob.glob(os.path.join(d, "*.json"))):
         try:
             with open(f, "r", encoding="utf-8", errors="replace") as fh:
-                out.append(json.load(fh))
+                data = json.load(fh)
+            if isinstance(data, dict):
+                out.append(data)
         except Exception:
             continue
     return out
@@ -112,7 +114,7 @@ def build_status():
         t = j.get("task") or {}
         jobs.append({
             "id": j.get("id"),
-            "agent": t.get("agent"),
+            "agent": str(t.get("agent") or "unknown"),
             "kind": t.get("kind"),
             "summary": truncate(t.get("instruction"), 110),
             "status": j.get("status"),
@@ -121,7 +123,7 @@ def build_status():
             "finished_at": j.get("finished_at"),
             "duration_secs": job_duration(j, now),
         })
-    jobs.sort(key=lambda x: x.get("started_at") or "", reverse=True)
+    jobs.sort(key=lambda x: str(x.get("started_at") or ""), reverse=True)
 
     messages = []
     for m in read_json_files(MSGS_DIR):
@@ -169,7 +171,7 @@ def build_status():
     for j in jobs:
         a = roster.setdefault(j["agent"], {"configured": True, "source": "jobs"})
         st = parse_iso(j.get("started_at"))
-        if st and (a.get("last_activity") is None or j.get("created_at", "") > a["last_activity"]):
+        if st and (a.get("last_activity") is None or (j.get("created_at") or "") > a["last_activity"]):
             a["last_activity"] = j.get("created_at")
         if j.get("status") == "ok":
             a["done"] = a.get("done", 0) + 1

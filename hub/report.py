@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Report what an agent outside the hub is doing, so it shows up in Activity.
+
+As a Claude Code hook (reads the hook JSON on stdin):
+
+  python3 /path/to/agent-bridge-os/hub/report.py --agent claude
+
+From any other tool or script:
+
+  python3 hub/report.py --agent muse --session plan-42 --kind message --detail "..."
+
+It never fails or stalls the agent: two second timeout, always exit 0. If the hub
+is down, events are kept in ~/.agent-bridge/spool.jsonl and sent next time.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+SPOOL = os.path.expanduser("~/.agent-bridge/spool.jsonl")
+MAX_SPOOL = 5_000_000
+BATCH = 100
+HOOKS = {"UserPromptSubmit": "prompt", "PostToolUse": "tool", "PostToolUseFailure": "error",
+         "Stop": "done", "SubagentStop": "done", "SessionStart": "started", "SessionEnd": "ended",
+         "Notification": "note"}
+
+
+def from_hook(data, agent):
+    name = data.get("hook_event_name") or ""
+    detail = data.get("tool_input") or data.get("prompt") or data.get("message") or ""
+    if not isinstance(detail, str):
+        detail = json.dumps(detail)
+    return {"agent": agent, "session": data.get("session_id") or "unknown",
+            "kind": HOOKS.get(name, "note"), "name": data.get("tool_name") or name,
+            "detail": detail}
+
+
+def send(events, url, token):
+    headers = {"Content-Type": "application/json", "X-ABOS": "1"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url.rstrip("/") + "/api/hub/trace",
+                                     data=json.dumps({"events": events}).encode(), headers=headers)
+    with urllib.request.urlopen(request, timeout=2) as reply:
+        reply.read()
+
+
+def deliver(event, url, token, spool=SPOOL):
+    try:
+        with open(spool, encoding="utf-8") as handle:
+            waiting = handle.read().splitlines()
+    except OSError:
+        waiting = []
+    events = []
+    for line in waiting[:BATCH - 1]:
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    events.append(event)
+    try:
+        send(events, url, token)
+    except urllib.error.HTTPError as error:
+        if error.code < 500 and error.code not in (401, 403):
+            return      # the hub will never accept these; do not keep them
+        keep(event, spool)
+    except (OSError, ValueError):
+        keep(event, spool)
+    else:
+        rest = waiting[BATCH - 1:]
+        if waiting:
+            if rest:
+                with open(spool, "w", encoding="utf-8") as handle:
+                    handle.write("\n".join(rest) + "\n")
+            else:
+                os.unlink(spool)
+
+
+def keep(event, spool):
+    os.makedirs(os.path.dirname(spool), mode=0o700, exist_ok=True)
+    if os.path.exists(spool) and os.path.getsize(spool) > MAX_SPOOL:
+        return
+    fd = os.open(spool, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(event) + "\n")
+
+
+def main(argv=None):
+    try:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--agent", default="claude")
+        parser.add_argument("--url", default=os.environ.get("ABOS_URL", "http://127.0.0.1:8769"))
+        parser.add_argument("--session")
+        parser.add_argument("--kind")
+        parser.add_argument("--name", default="")
+        parser.add_argument("--detail", default="")
+        args = parser.parse_args(argv)
+        if args.kind:
+            event = {"agent": args.agent, "session": args.session or "manual", "kind": args.kind,
+                     "name": args.name, "detail": args.detail}
+        else:
+            event = from_hook(json.load(sys.stdin), args.agent)
+        from abos.vault import redact      # before anything leaves this process or hits disk
+        event["detail"] = redact(event["detail"])[:4000]
+        event.update(id=uuid.uuid4().hex, at=time.time())
+        deliver(event, args.url, os.environ.get("ABOS_TOKEN", ""))
+    except BaseException as error:      # a reporting problem must never break the agent
+        if not isinstance(error, SystemExit):
+            print("report skipped: %s" % type(error).__name__, file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

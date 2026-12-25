@@ -1,0 +1,130 @@
+# The hub: chat, team runs, queue and activity
+
+Start the server (`python3 server.py`) and open http://127.0.0.1:8769/team.
+
+## Agents
+
+Add an agent on the Team page: pick a kind and give it a name. Add a `demo` agent to
+try everything without a key; it calls no model.
+
+| Kind | What runs | Key |
+| --- | --- | --- |
+| `openrouter-free` | `openrouter/free`, a router over free models | OpenRouter |
+| `gemini` | Gemini's OpenAI-compatible API | Gemini |
+| `groq` | Groq API | `GROQ_API_KEY` |
+| `anthropic`, `openai`, `deepseek`, `xai` | the vendor API | Setup page or env var |
+| `ollama` | a model on this machine | none |
+| `openai-compatible` | LM Studio, vLLM and similar | none |
+| `claude-code`, `codex-cli`, `gemini-cli` | the installed command line tool | its own sign-in |
+| `remote` | a worker on another machine | on that machine |
+
+Keys saved on the Setup page are used automatically. Model names change often: use
+"List models" in an agent's settings. Free tiers and their limits are set by each
+vendor and change; set "Starts per minute" and "Daily token budget" to stay inside them.
+
+Command line agents run in `data/hub-work/<agent>` with their own default permissions.
+To run them elsewhere or with other flags, edit `cmd` or `cwd` in `data/hub.json`.
+The web API cannot change either one.
+
+## Team runs
+
+1. The orchestrator plans: up to 8 steps, assigned to the workers you ticked.
+2. Workers run the steps, in parallel unless a step waits for another.
+3. The orchestrator combines the results. A failed step is reported to it, not hidden.
+4. The judge, if chosen, passes the answer or asks for a revision (0 to 3 rounds).
+
+The orchestrator may answer directly when splitting would not help.
+
+## When things fail
+
+| What happened | What the hub does |
+| --- | --- |
+| Rate limit or provider outage | Fails over to a fallback agent. With none, waits (30s doubling to 15 min) for up to 24 hours. No attempt is used. |
+| Bad key, unknown model, missing tool | Fails over, otherwise moves to the failed list. Fix it, then Retry. |
+| Timeout, crash, empty or cut-off answer | Retries with backoff, on the fallback for the last try. |
+| Server or machine dies mid-task | The lease expires (60s) and the task runs again. |
+| Server stopped normally | Running tasks go back to the queue. |
+| Task marked `retry_safe: false` | Never rerun. It goes to the failed list for you to check. |
+
+Every try has a time limit of at most 299 seconds (the bridgeq rule). Answers are
+streamed, so a long answer does not hit a request timeout; a silent provider is cut
+off after 90 seconds.
+
+## Visibility
+
+- **Queue**: waiting, running and failed tasks; raise, lower, cancel, retry.
+- **Activity**: leaderboard, bottlenecks, each run's full trail with every agent,
+  attempt, tool call, token count and cost.
+- Tool calls are shown for `claude-code` (checked against Claude Code 2.1) and
+  `codex-cli` (written to the documented format, not yet run against Codex). API
+  agents report the reply, tokens and timing only; they have no tool calls.
+- Cost comes from the tool when it reports one, otherwise from the prices you enter.
+  Without either it shows "unpriced", never a guess.
+- "Judge score" is one model's opinion of an answer. It is a signal, not accuracy.
+
+### Agents you run outside the hub
+
+Work you start yourself (a Claude Code terminal, Muse, a script) is invisible unless
+it reports in. For Claude Code, add to `~/.claude/settings.json`:
+
+```json
+{"hooks": {
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 /path/to/agent-bridge-os/hub/report.py --agent claude"}]}],
+  "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/agent-bridge-os/hub/report.py --agent claude"}]}],
+  "Stop": [{"hooks": [{"type": "command", "command": "python3 /path/to/agent-bridge-os/hub/report.py --agent claude"}]}]
+}}
+```
+
+From anything else:
+
+```sh
+python3 hub/report.py --agent muse --session plan-42 --kind message --detail "Assigned the audit to Hermes"
+```
+
+If the hub is down, events wait in `~/.agent-bridge/spool.jsonl`. This sends prompts
+and tool inputs to your hub; key-shaped strings are removed first, but do not rely on
+that for secrets.
+
+## Workers on other machines
+
+On the hub, add a `remote` agent, say `studio-claude`. On the other machine:
+
+```sh
+ABOS_TOKEN=... python3 -m hub.remote --url https://your-hub --agent studio-claude --preset claude-code
+```
+
+## Opening the hub beyond this machine
+
+The server listens on loopback. To reach it through a tunnel or proxy, both are needed:
+
+```sh
+ABOS_TOKEN="$(openssl rand -hex 24)" ABOS_ALLOWED_HOSTS=your-machine.tailnet.ts.net:8443 python3 server.py
+```
+
+Print the token somewhere safe first; the browser asks for it once per tab. Use HTTPS
+in front (for example `tailscale serve`). Anyone with the token can run your agents,
+including command line agents on your machine.
+
+## API
+
+All under `/api/hub/`. POST needs `Content-Type: application/json` and `X-ABOS: 1`.
+
+| Call | Body |
+| --- | --- |
+| `POST chat` | `agent`, `text` |
+| `POST jobs` | `agent`, `prompt`, optional `title`, `priority`, `retry_safe` |
+| `POST runs` | `goal`, `orchestrator`, `workers`, optional `judge`, `max_rounds` |
+| `POST jobs/{id}/priority`, `cancel`, `requeue` | `priority` for the first |
+| `POST requeue-dead` | optional `agent` |
+| `POST trace` | `events`: `agent`, `session`, `kind`, `name`, `detail` |
+| `GET state`, `jobs`, `jobs/{id}`, `runs`, `runs/{id}`, `leaderboard`, `sessions`, `activity` | |
+
+## Limits of this design
+
+- One server process and one SQLite file. Scale out by adding workers, not servers.
+- Measured on a 4-core class cloud container with demo agents: 2,000 tasks submitted
+  by 50 clients in 6 s, then processed at about 100 a second. Real agents are bounded
+  by the model, not the hub.
+- Task history is kept forever; step details are deleted after 30 days.
+- Text only. No image inputs, so no image token costs.
+- One access token, no user accounts or roles.
