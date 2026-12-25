@@ -1,19 +1,24 @@
 // Entry point: picks the page for the URL, draws it, and refreshes live pages.
-import { api, el, notice, onRefresh } from './core.js';
+import { api, el, me, notice, onRefresh } from './core.js';
 import { overview } from './overview.js';
 import { setup } from './setup.js';
 import { mesh } from './mesh.js';
 import { dashboard } from './dashboard.js';
 import { diagrams } from './diagrams.js';
 import { context } from './context.js';
+import { command } from './command.js';
 import { chat } from './chat.js';
 import { queue } from './queue.js';
 import { team } from './team.js';
 import { activity } from './activity.js';
+import { monitor } from './monitor.js';
+import { audit } from './audit.js';
 
 const PAGES = { '/': overview, '/setup': setup, '/mesh': mesh, '/dashboard': dashboard, '/diagrams': diagrams,
-  '/context': context, '/chat': chat, '/queue': queue, '/team': team, '/activity': activity };
-const LIVE = ['/', '/mesh', '/dashboard', '/queue', '/activity'];
+  '/context': context, '/command': command, '/chat': chat, '/queue': queue, '/team': team, '/activity': activity,
+  '/monitor': monitor, '/audit': audit };
+const MEMBER_PAGES = ['/monitor', '/chat', '/team', '/queue', '/activity'];
+const LIVE = ['/', '/mesh', '/dashboard', '/command', '/queue', '/activity', '/monitor'];
 const main = document.getElementById('main');
 let latest = 0; // only the newest render may touch the page
 
@@ -39,10 +44,28 @@ async function health() {
   badge.className = 'pill ' + status;
 }
 
+// A member asking for a shared page gets their monitor instead.
+const path = () => me.role === 'member' && !MEMBER_PAGES.includes(location.pathname) ? '/monitor' : location.pathname;
+
+async function signIn() {
+  try { Object.assign(me, await api('/api/me')); } catch (e) { return; }
+  if (me.role === 'member') {
+    document.querySelectorAll('header nav a').forEach((a) => {
+      a.hidden = !MEMBER_PAGES.includes(a.getAttribute('href'));
+    });
+    document.querySelectorAll('header nav .group').forEach((g) => { g.hidden = !g.querySelector('a:not([hidden])'); });
+  }
+  if (me.sign_in) {
+    document.getElementById('who').replaceChildren(me.name + ' (' + me.role + ') ',
+      el('button', { type: 'button', onclick: () => { sessionStorage.removeItem('abosToken'); location.reload(); } },
+        'Sign out'));
+  }
+}
+
 // background = timer refresh: never discard input, never replace a page with an error.
 async function render(background) {
   const ticket = ++latest;
-  const page = PAGES[location.pathname] || overview;
+  const page = PAGES[path()] || overview;
   health();
   try {
     const parts = (await page()).flat(3).filter(Boolean);
@@ -67,14 +90,16 @@ async function render(background) {
 }
 
 onRefresh(() => render());
-document.querySelectorAll('header nav a').forEach((a) => {
-  if (a.getAttribute('href') === location.pathname) a.setAttribute('aria-current', 'page');
-});
-document.title = (document.querySelector('header nav a[aria-current]')?.textContent || 'Overview') + ' - Agent Bridge OS';
 main.replaceChildren(skeleton());
-render();
+signIn().then(() => {
+  document.querySelectorAll('header nav a').forEach((a) => {
+    if (a.getAttribute('href') === path()) a.setAttribute('aria-current', 'page');
+  });
+  document.title = (document.querySelector('header nav a[aria-current]')?.textContent || 'Overview') + ' - Agent Bridge OS';
+  render();
+});
 setInterval(() => {
   const active = document.activeElement;
   const typing = active && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName);
-  if (LIVE.includes(location.pathname) && !typing && !document.hidden && !unsaved()) render(true);
+  if (LIVE.includes(path()) && !typing && !document.hidden && !unsaved()) render(true);
 }, 5000);

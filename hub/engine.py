@@ -91,18 +91,23 @@ class Engine:
         self.wake.set()
         return ids
 
-    def submit(self, agent, prompt, title="", priority=0, retry_safe=True):
-        return self._submit([self._spec(agent, title, prompt, {"kind": "task"},
+    def submit(self, agent, prompt, title="", priority=0, retry_safe=True, owner=""):
+        return self._submit([self._spec(agent, title, prompt, {"kind": "task", "owner": owner},
                                         priority=priority, retry_safe=retry_safe)])[0]
 
-    def chat(self, agent, text):
+    @staticmethod
+    def thread(agent, owner=""):
+        return "chat:%s:%s" % (agent, owner) if owner else "chat:" + agent
+
+    def chat(self, agent, text, owner=""):
         self.agent(agent)
-        thread = "chat:" + agent
+        thread = self.thread(agent, owner)
         # lane: one reply at a time, so each message sees the answers before it
-        return self._submit([self._spec(agent, text, text, {"kind": "chat", "thread": thread},
+        return self._submit([self._spec(agent, text, text, {"kind": "chat", "thread": thread, "owner": owner},
                                         priority=CHAT_PRIORITY, lane=thread)])[0]
 
-    def start_run(self, goal, orchestrator, workers, judge=None, max_rounds=1, priority=0):
+    def start_run(self, goal, orchestrator, workers, judge=None, max_rounds=1, priority=0,
+                  owner=""):
         if not isinstance(workers, list) or not workers or len(workers) > MAX_PLAN_TASKS:
             raise HubError("Choose 1 to %d workers." % MAX_PLAN_TASKS)
         for name in workers + ([judge] if judge else []):
@@ -110,19 +115,19 @@ class Engine:
         if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or not 0 <= max_rounds <= 3:
             raise HubError("Revision rounds must be 0 to 3.")
         run_id = "run-" + uuid.uuid4().hex[:10]
-        plan = self._spec(orchestrator, goal, goal, {"kind": "plan", "run_id": run_id},
+        plan = self._spec(orchestrator, goal, goal, {"kind": "plan", "run_id": run_id, "owner": owner},
                           priority=priority, allow_spawn=True, key="plan")
         specs = [plan]
         if judge:
-            specs.append(self._judge_spec(judge, run_id, goal, 0, priority, ["plan"]))
+            specs.append(self._judge_spec(judge, run_id, goal, 0, priority, ["plan"], owner))
         self.trace.add_run(run_id, plan["payload"]["prompt"], orchestrator, workers, judge or "",
                            max_rounds)
         self._submit(specs)
         return run_id
 
-    def _judge_spec(self, judge, run_id, goal, round_no, priority, after):
+    def _judge_spec(self, judge, run_id, goal, round_no, priority, after, owner=""):
         spec = self._spec(judge, "Judge: " + goal, goal,
-                          {"kind": "judge", "run_id": run_id, "round": round_no},
+                          {"kind": "judge", "run_id": run_id, "round": round_no, "owner": owner},
                           priority=priority, after=after, key="judge-%d" % round_no)
         spec["idempotency_key"] = "%s:judge:%d" % (run_id, round_no)
         return spec
@@ -190,7 +195,8 @@ class Engine:
             steps = prompts.parse_plan(text, run["workers"], MAX_PLAN_TASKS)
             if steps:
                 spawn = [dict(self._spec(s["agent"], s["title"], s["prompt"],
-                                         {"kind": "task", "run_id": run_id},
+                                         {"kind": "task", "run_id": run_id,
+                                          "owner": meta(job).get("owner", "")},
                                          priority=job["priority"]),
                               key=s["key"], after=s["after"]) for s in steps
                          if s["agent"] in self.config.agents()]
@@ -226,12 +232,14 @@ class Engine:
         next_no = round_no + 1
         try:
             fix = self._spec(run["orchestrator"], "Revise: " + run["goal"], answer[:MAX_PROMPT],
-                             {"kind": "revise", "run_id": run["id"], "round": next_no},
+                             {"kind": "revise", "run_id": run["id"], "round": next_no,
+                              "owner": hub.get("owner", "")},
                              priority=job["priority"], after=[job["id"]], key="revise")
             # idempotent: a retried judge job must not queue a second revision
             fix["idempotency_key"] = "%s:revise:%d" % (run["id"], next_no)
             self._submit([fix, self._judge_spec(job["agent"], run["id"], run["goal"], next_no,
-                                                job["priority"], ["revise"])])
+                                                job["priority"], ["revise"],
+                                                hub.get("owner", ""))])
         except (HubError, ValueError) as error:
             self.trace.event(job["agent"], "error", "revision", str(error), job["id"], run["id"])
 

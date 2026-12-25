@@ -56,7 +56,8 @@ To find your way around the code, read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 ## What it does and does not do
 
 - The hub calls models and launches command line agents for the agents you add there.
-  The older task API below is separate: your workers pull work from it.
+  The older task API is separate: your workers pull work from it. The optional bridgeq
+  workers and local model adapter also run agents and models ([docs/OS.md](docs/OS.md)).
 - "CLI found" means the program is on the machine. It does not prove you are signed in.
 - Live key tests exist for Claude, Gemini, DeepSeek, Codex, Grok and OpenRouter. Muse and
   Hermes get a format check only. Live tests have not been run against real vendors by the
@@ -80,6 +81,16 @@ POST requests need `Content-Type: application/json` and `X-ABOS: 1`.
 `usage` is `{"input_tokens", "output_tokens"}` (measured) or `{"input_chars", "output_chars"}`
 (estimate, characters / 4). Without it, usage is unavailable.
 
+## Commands by chat or voice
+
+The Command page takes `abort <task>`, `modify <task> to <title>`, `brief <task>: <text>`,
+`reassign <task> to <agent>`, `update <task>: <note>` and `status`. A change is previewed
+and needs Confirm. Abort, modify and reassign take the lease away, so the worker's next
+report gets 409. A process that is already running is not killed. Updates appear in the
+task's `updates` list on claim and heartbeat. The orchestrator polls
+`GET /api/orchestrator?after=<seq>`. These commands cover server tasks, not bridgeq jobs.
+Voice uses the browser's speech recognition, which may send audio to the browser vendor.
+
 ## Shared context pool
 
 Agents share what they know through an Obsidian-compatible markdown vault: linked
@@ -94,9 +105,10 @@ page shows the graph and previews each pack. See [docs/CONTEXT-POOL.md](docs/CON
   plus no-sniff, no-framing, no-referrer and same-origin headers. No CORS is allowed.
 - Keys are stored in plain text in `data/secrets.json` with mode 600. `data/` is in
   `.gitignore`. The API only ever returns a masked key.
-- There is no user login. Without `ABOS_TOKEN`, any program running on this machine as
-  any user can call the API, including changing settings, deleting keys and running your
-  agents. To open it further, read [docs/HUB.md](docs/HUB.md) first.
+- By default there is no login: any program on this machine, run by any user, can call
+  the API, including changing settings, deleting keys and running your agents. Add users
+  to require role based tokens ([docs/OS.md](docs/OS.md)) or set `ABOS_TOKEN`
+  ([docs/HUB.md](docs/HUB.md)).
 - Task titles, briefs and error text are stored as given in `data/`. The vault redacts
   key-shaped strings, but do not put secrets in them.
 - The audit log is hash chained, which shows accidental or casual edits. It is not proof

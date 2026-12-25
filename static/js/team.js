@@ -1,5 +1,5 @@
 // The team: add agents, set their limits and fallbacks, and start a team run.
-import { api, act, el, header, panel, empty, pill, number, notice, refresh } from './core.js';
+import { api, act, el, me, header, panel, empty, pill, number, notice, refresh } from './core.js';
 import { money } from './trail.js';
 
 function addAgent(presets) {
@@ -80,7 +80,7 @@ const card = (a) => el('section', { class: 'card' },
   a.key_needed && !a.key_set ? el('p', { class: 'warn-text small' }, 'No API key found.') : null,
   a.last_error ? el('p', { class: 'warn-text small' }, 'Last error: ' + a.last_error) : null,
   el('p', {}, el('a', { href: '/chat?agent=' + a.name }, 'Chat \u2192')),
-  settings(a));
+  me.role === 'admin' ? settings(a) : null);
 
 function startRun(agents) {
   const names = agents.map((a) => a.name);
@@ -120,6 +120,6 @@ export async function team() {
       el('ul', {}, state.problems.map((p) => el('li', {}, p)))) : null,
     state.agents.length ? startRun(state.agents)
       : empty('No agents yet', 'Add one below. The demo preset needs no key.'),
-    addAgent(state.presets),
+    me.role === 'admin' ? addAgent(state.presets) : null,
     el('div', { class: 'halves' }, state.agents.map(card))];
 }

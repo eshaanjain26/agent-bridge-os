@@ -3,7 +3,7 @@
 import { api, act, el, header, panel, stat, table, empty, pill, number, count, refresh, when } from './core.js';
 import { bars, meter } from './charts.js';
 
-const STATUSES = ['all', 'queued', 'leased', 'done', 'failed'];
+const STATUSES = ['all', 'queued', 'leased', 'done', 'failed', 'aborted'];
 let filter = 'all';
 const SOURCE_HELP = {
   measured: 'Token counts reported by the worker from the vendor.',

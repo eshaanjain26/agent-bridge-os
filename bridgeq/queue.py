@@ -20,7 +20,7 @@ DEFAULT_LIMITS = {
     "max_queued_total": 2000,
     "max_depth": 2,             # sub-agent spawn depth
     "max_children": 8,          # per parent job
-    "max_continuations": 20,    # voluntary yields / resumed timeouts per job
+    "max_continuations": 20,    # per job; None = no limit while the checkpoint advances
     "backoff_seconds": 5,
 }
 
@@ -308,7 +308,11 @@ class Queue:
         self._wake_parent(con, job["id"])   # children may all be cache hits
         return True
 
-    def yield_(self, job_id, token, checkpoint=None):
+    def _cap(self):
+        limit = self.limits["max_continuations"]
+        return DEFAULT_LIMITS["max_continuations"] if limit is None else limit
+
+    def yield_(self, job_id, token, checkpoint=None, advanced=False):
         """The worker stops on purpose before its deadline and wants to resume."""
         with self._tx() as con:
             job = self._owned(con, job_id, token)
@@ -317,12 +321,14 @@ class Queue:
             if checkpoint is not None:
                 con.execute("UPDATE jobs SET checkpoint=? WHERE id=?",
                             (_dumps(checkpoint), job_id))
-            if job["continuations"] >= self.limits["max_continuations"]:
+            free = advanced and self.limits["max_continuations"] is None
+            if not free and job["continuations"] >= self._cap():
                 self._kill(con, job_id, "too_many_continuations")
                 return False
             con.execute(
                 "UPDATE jobs SET status='queued',lease_token=NULL,"
-                "attempts=attempts-1,continuations=continuations+1 WHERE id=?", (job_id,))
+                "attempts=attempts-1,continuations=continuations+? WHERE id=?",
+                (int(not free), job_id))
             return True
 
     def fail(self, job_id, token, reason, resumed=False, retry=True):
@@ -347,7 +353,7 @@ class Queue:
             if not job["retry_safe"]:
                 self._kill(con, job_id, "not_retry_safe: %s" % (reason or "released"))
                 return True
-            if job["continuations"] >= self.limits["max_continuations"]:
+            if job["continuations"] >= self._cap():
                 self._kill(con, job_id, "too_many_continuations: %s" % (reason or "released"))
                 return True
             until = self.clock() + cooldown_s
@@ -363,14 +369,15 @@ class Queue:
     def _retry(self, con, job, reason, resumed):
         if not job["retry_safe"]:
             return self._kill(con, job["id"], "not_retry_safe: %s" % reason)
-        resumed = resumed and job["continuations"] < self.limits["max_continuations"]
+        free = resumed and self.limits["max_continuations"] is None
+        resumed = free or (resumed and job["continuations"] < self._cap())
         if not resumed and job["attempts"] >= job["max_attempts"]:
             return self._kill(con, job["id"], reason)
         wait = 0 if resumed else self.limits["backoff_seconds"] * 2 ** max(job["attempts"] - 1, 0)
         con.execute(
             "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
             "attempts=attempts-?,continuations=continuations+? WHERE id=?",
-            (self.clock() + wait, reason, int(resumed), int(resumed), job["id"]))
+            (self.clock() + wait, reason, int(resumed), int(resumed and not free), job["id"]))
 
     def _kill(self, con, job_id, reason):
         con.execute("UPDATE jobs SET status='dead',reason=?,finished_at=?,lease_token=NULL"
@@ -477,20 +484,24 @@ class Queue:
                 (int(priority), job_id)).rowcount == 1
 
     def cancel(self, job_id):
-        """Dead-letter an unfinished job and its unfinished sub-jobs."""
+        """Stop an unfinished job and its unfinished sub-jobs. A running worker loses
+        its lease and kills its process."""
         with self._tx() as con:
-            stack, done = [job_id], False
+            if not con.execute("SELECT 1 FROM jobs WHERE id=? AND status IN "
+                               "('queued','waiting','leased')", (job_id,)).fetchone():
+                return False
+            stack = [job_id]
             while stack:
                 current = stack.pop()
                 stack += [r["id"] for r in con.execute(
                     "SELECT id FROM jobs WHERE parent_id=?", (current,))]
                 row = con.execute("SELECT status FROM jobs WHERE id=?", (current,)).fetchone()
                 if row and row["status"] in ("queued", "leased", "waiting"):
-                    self._kill(con, current, "cancelled")
-                    done = True
-            return done
+                    self._kill(con, current, "canceled")
+            return True
 
-    def list(self, status=None, agent=None, limit=100, offset=0, where=None, value=None):
+    def list(self, status=None, agent=None, limit=100, offset=0, where=None, value=None,
+             owner=None):
         """Jobs, newest first; queued ones in the order they will run. `where` is
         a fixed column expression chosen by code, never by a request."""
         clauses, args = [], []
@@ -498,6 +509,9 @@ class Queue:
             if column and wanted:
                 clauses.append("%s=?" % column)
                 args.append(wanted)
+        if owner:
+            clauses.append("json_extract(payload, '$.hub.owner')=?")
+            args.append(owner)
         order = "priority DESC, created_at, rowid" if status == "queued" else \
             "created_at DESC, rowid DESC"
         con = self._connect()

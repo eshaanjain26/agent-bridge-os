@@ -16,6 +16,7 @@ try everything without a key; it calls no model.
 | `ollama` | a model on this machine | none |
 | `openai-compatible` | LM Studio, vLLM and similar | none |
 | `claude-code`, `codex-cli`, `gemini-cli` | the installed command line tool | its own sign-in |
+| `hermes-cli` | the installed Hermes agent (`hermes -z`) | its own sign-in |
 | `remote` | a worker on another machine | on that machine |
 
 Keys saved on the Setup page are used automatically. Model names change often: use
@@ -128,3 +129,16 @@ All under `/api/hub/`. POST needs `Content-Type: application/json` and `X-ABOS: 
 - Task history is kept forever; step details are deleted after 30 days.
 - Text only. No image inputs, so no image token costs.
 - One access token, no user accounts or roles.
+
+## Notes on particular tools
+
+- Google no longer serves Gemini CLI for individual accounts. Use the `gemini` API preset.
+- `hermes-cli` passes the prompt as a command argument, so other programs on the same
+  machine can read it while it runs.
+
+## Private usage
+
+Give each person their own token with `python3 -m abos users add <name> member` (the first
+user must be an `admin`). A member sees only their own chats, tasks, team runs, usage and
+reports, on the Monitor, Chat, Team, Queue and Activity pages. Agents are set up by an admin
+and shared, so a provider's free limit and any paid key are shared too.

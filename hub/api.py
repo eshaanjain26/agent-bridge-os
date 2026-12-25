@@ -6,6 +6,7 @@ from urllib.parse import parse_qs
 from . import adapters, prompts
 from .config import PRESETS, ConfigError
 from .engine import HubError, meta
+from .trace import OWN_JOBS, OWN_RUNS
 
 PREFIX = "/api/hub/"
 MAX_BODY = 1024 * 1024
@@ -42,17 +43,21 @@ def view(engine, job, full=False):
     return out
 
 
-def agent_rows(engine):
+def agent_rows(engine, viewer=None):
     configured, _ = engine.config.load()
     now = engine.clock()
     counts = {}
+    mine_sql = " WHERE json_extract(payload, '$.hub.owner')=?" if viewer else ""
     for row in engine.trace.rows(
-            "SELECT agent,status,COUNT(*) n,MIN(created_at) oldest FROM jobs GROUP BY 1,2"):
+            "SELECT agent,status,COUNT(*) n,MIN(created_at) oldest FROM jobs%s GROUP BY 1,2"
+            % mine_sql, *([viewer] if viewer else [])):
         counts.setdefault(row["agent"], {})[row["status"]] = (row["n"], row["oldest"])
     errors = {r["agent"]: r for r in engine.trace.rows(
-        "SELECT agent,name,detail,MAX(at) at FROM events WHERE kind='error' AND at>? GROUP BY agent",
-        now - 3600)}
+        "SELECT agent,name,detail,MAX(at) at FROM events WHERE kind='error' AND at>?%s GROUP BY agent"
+        % (" AND job_id IN (%s)" % OWN_JOBS if viewer else ""),
+        now - 3600, *([viewer] if viewer else []))}
     cooling = engine.queue.cooldowns()
+    today = engine.trace.attempts(now - 86400, viewer)
     rows = []
     for name, a in configured.items():
         mine = counts.get(name, {})
@@ -86,13 +91,14 @@ def agent_rows(engine):
             "fallbacks": a["fallbacks"], "concurrency": a["concurrency"],
             "per_minute": a["per_minute"], "daily_token_budget": a["daily_token_budget"],
             "timeout_s": a["timeout_s"], "price_in": a["price_in"], "price_out": a["price_out"],
-            "base_url": a["base_url"], "key_needed": needs_key, "key_set": has_key,
+            "base_url": "" if viewer else a["base_url"], "key_needed": needs_key, "key_set": has_key,
             "running": running, "queued": queued[0],
             "waiting": mine.get("waiting", (0, None))[0], "dead": mine.get("dead", (0, None))[0],
             "done": mine.get("done", (0, None))[0],
             "oldest_queued_s": round(now - queued[1]) if queued[1] else None,
             "cooldown_s": round(cooling[name] - now) if name in cooling else 0,
-            "tokens_today": engine.trace.tokens_since(name, now - 86400),
+            "tokens_today": sum((r["input_tokens"] or 0) + (r["output_tokens"] or 0)
+                                for r in today if r["agent"] == name),
             "last_error": errors.get(name, {}).get("detail", "")[:200]})
     return rows
 
@@ -157,30 +163,43 @@ def run_view(engine, run_id):
     return run, jobs, attempts
 
 
-def get(engine, path, query):
+def _own(job, viewer):
+    """Members get "unknown" for other people's work, so ids reveal nothing."""
+    return bool(job) and (not viewer or meta(job).get("owner") == viewer)
+
+
+def get(engine, path, query, viewer=None):
     args = {k: v[0] for k, v in parse_qs(query).items()}
     route = path[len(PREFIX):]
     if route == "state":
-        agents = agent_rows(engine)
+        agents = agent_rows(engine, viewer)
         counts = dict.fromkeys(STATES, 0)
-        for row in engine.trace.rows("SELECT status,COUNT(*) n FROM jobs GROUP BY 1"):
+        for row in engine.trace.rows(
+                "SELECT status,COUNT(*) n FROM jobs%s GROUP BY 1"
+                % (" WHERE json_extract(payload, '$.hub.owner')=?" if viewer else ""),
+                *([viewer] if viewer else [])):
             counts[row["status"]] = row["n"]
         return {"agents": agents, "counts": counts, "presets": list(PRESETS),
-                "problems": engine.config.load()[1],
-                "bottlenecks": bottlenecks(agents, engine.trace.leaderboard())}
+                "problems": [] if viewer else engine.config.load()[1],
+                "bottlenecks": bottlenecks(agents, engine.trace.leaderboard(owner=viewer))}
     if route == "jobs":
         status = args.get("status", "")
         if status and status not in STATES:
             raise HubError("Unknown status.")
         rows = engine.queue.list(status, args.get("agent"), _int(args, "limit", 100),
-                                 _int(args, "offset", 0))
+                                 _int(args, "offset", 0), owner=viewer)
         return [view(engine, j) for j in rows]
     if route == "leaderboard":
         days = max(1, min(_int(args, "days", 7), 30))
-        board = engine.trace.leaderboard(days)
-        return {"days": days, "rows": board, "bottlenecks": bottlenecks(agent_rows(engine), board)}
+        board = engine.trace.leaderboard(days, viewer)
+        return {"days": days, "rows": board,
+                "bottlenecks": bottlenecks(agent_rows(engine, viewer), board)}
+    if route == "metrics":
+        return engine.trace.metrics(max(1, min(_int(args, "days", 7), 30)), viewer)
     if route == "runs":
-        rows = engine.trace.rows("SELECT id FROM runs ORDER BY created DESC LIMIT 30")
+        rows = engine.trace.rows(
+            "SELECT id FROM runs%s ORDER BY created DESC LIMIT 30"
+            % (" WHERE id IN (%s)" % OWN_RUNS if viewer else ""), *([viewer] if viewer else []))
         out = []
         for row in rows:
             run = run_view(engine, row["id"])[0]
@@ -188,12 +207,15 @@ def get(engine, path, query):
                                             "judge", "created", "summary")})
         return out
     if route == "sessions":
-        return engine.trace.sessions()
+        return engine.trace.sessions(owner=viewer)
     if route == "activity":
-        return engine.trace.events(session=args.get("session"), limit=_int(args, "limit", 100))
+        return engine.trace.events(session=args.get("session"), limit=_int(args, "limit", 100),
+                                   owner=viewer)
     match = re.match(r"^runs/([\w-]+)$", route)
     if match:
         run, jobs, attempts = run_view(engine, match.group(1))
+        if viewer and not any(_own(j, viewer) for j in jobs):
+            raise NotFound("Unknown run.")
         return {"run": run, "jobs": [view(engine, j, True) for j in jobs], "attempts": attempts,
                 "events": engine.trace.events(run_id=run["id"]),
                 "scores": engine.trace.rows("SELECT * FROM scores WHERE run_id=? ORDER BY round",
@@ -201,7 +223,7 @@ def get(engine, path, query):
     match = re.match(r"^jobs/([\w-]+)$", route)
     if match:
         job = engine.queue.get(match.group(1))
-        if not job:
+        if not _own(job, viewer):
             raise NotFound("Unknown job.")
         return {"job": view(engine, job, True), "events": engine.trace.events(job_id=job["id"]),
                 "attempts": engine.trace.rows("SELECT * FROM attempts WHERE job_id=? ORDER BY id",
@@ -209,7 +231,7 @@ def get(engine, path, query):
     match = re.match(r"^chat/([a-z0-9-]+)$", route)
     if match:
         rows = engine.queue.list(limit=50, where="json_extract(payload, '$.hub.thread')",
-                                 value="chat:" + match.group(1))
+                                 value=engine.thread(match.group(1), viewer or args.get("owner", "")))
         return [view(engine, j, True) for j in reversed(rows)]
     match = re.match(r"^agents/([a-z0-9-]+)/models$", route)
     if match:
@@ -223,7 +245,7 @@ def get(engine, path, query):
     raise NotFound("Not found.")
 
 
-def _trace(engine, body):
+def _trace(engine, body, owner=""):
     """Steps reported by agents that run outside the hub (hooks, scripts)."""
     events = body.get("events", [body])
     if not isinstance(events, list) or len(events) > 200:
@@ -240,40 +262,43 @@ def _trace(engine, body):
         now = engine.clock()
         engine.trace.event(
             event["agent"], event.get("kind") or "note", event.get("name"), event.get("detail"),
-            source="external", session=str(event["session"])[:100],
+            source="external", session=str(event["session"])[:100], owner=owner,
             ext_id=str(event["id"])[:100] if event.get("id") else None,
             at=at if isinstance(at, (int, float)) and now - 30 * 86400 < at <= now + 60 else None,
             **tokens)
     return {"accepted": len(events)}
 
 
-def post(engine, path, body):
+def post(engine, path, body, actor="", viewer=None):
     """Returns (status, reply)."""
     route = path[len(PREFIX):]
     if route == "chat":
-        return 201, {"id": engine.chat(body.get("agent"), body.get("text"))}
+        return 201, {"id": engine.chat(body.get("agent"), body.get("text"), actor)}
     if route == "jobs":
         priority = body.get("priority", 0)
         if isinstance(priority, bool) or not isinstance(priority, int) or not -100 <= priority <= 100:
             raise HubError("priority must be -100 to 100.")
         return 201, {"id": engine.submit(body.get("agent"), body.get("prompt"),
                                          body.get("title"), priority,
-                                         body.get("retry_safe") is not False)}
+                                         body.get("retry_safe") is not False, actor)}
     if route == "runs":
         return 201, {"id": engine.start_run(
             body.get("goal"), body.get("orchestrator"), body.get("workers"),
-            body.get("judge") or None, body.get("max_rounds", 1))}
+            body.get("judge") or None, body.get("max_rounds", 1),
+            owner=actor)}
     if route == "trace":
-        return 200, _trace(engine, body)
+        return 200, _trace(engine, body, actor)
     if route == "requeue-dead":
-        ids = [j["id"] for j in engine.queue.list("dead", body.get("agent"), 500)
-               if j["reason"] != "cancelled"]
+        ids = [j["id"] for j in engine.queue.list("dead", body.get("agent"), 500, owner=viewer)
+               if j["reason"] != "canceled"]
         count = sum(engine.queue.requeue(i) for i in reversed(ids))
         engine.wake.set()
         return 200, {"requeued": count}
     match = re.match(r"^jobs/([\w-]+)/(priority|cancel|requeue)$", route)
     if match:
         job_id, action = match.groups()
+        if not _own(engine.queue.get(job_id), viewer):
+            raise NotFound("Unknown job.")
         if action == "priority":
             value = body.get("priority")
             if isinstance(value, bool) or not isinstance(value, int) or not -100 <= value <= 100:

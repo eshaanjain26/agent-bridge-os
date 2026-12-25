@@ -54,6 +54,62 @@ a step within one run.
 `from-msg` does not claim or update the agentbus message. Do not also send the same
 message with `--dispatch`, or it runs twice.
 
+## Hermes ingress (off by default)
+
+`bridgeq/ingress.py` is the one submission path for eligible Hermes tasks:
+`to` is `hermes`, `type` is `task`, there is an `id`, and `payload.kind` is
+gmail_search, gmail_read, dev, research, draft, review or analysis. Everything
+else stays on the current path.
+
+Live record shape (read from `bin/agentbus.py` and the message files, structure
+only): `id` "msg-<12 hex>", `from`, `to`, `type` message|task|deliverable,
+`subject`, `body`, `payload` {"kind": ...}, `reply_to`, `status`. Hermes records
+use kinds the Hermes bridge accepts: gmail_search, gmail_read, gmail_send,
+gmail_draft, instruction. Mismatches with the first version: it never took any
+real Hermes record (dev/research/... are not Hermes kinds), and it ignored `type`.
+`gmail_send`, `gmail_draft` and `instruction` are not taken. `instruction` is free
+text and can send, so it is taken only when the sender sets `payload.retry_safe`
+to true. The Hermes bridge's own HTTP task shape (top-level `kind`, `instruction`)
+is a different record and has no adapter here. Turn it on with
+`"hermes_ingress": {"enabled": true}` in the config.
+
+    python3 -m bridgeq --config CFG ingress submit message.json   # null = not taken
+    python3 -m bridgeq --config CFG ingress reconcile             # unacked tasks
+    python3 -m bridgeq --config CFG ingress ack TASK_ID --finished-at T   # after upstream accepted
+
+The task id is the idempotency key: a second submit returns the same job and does
+not run it again. In Python, `Ingress.deliver(task_id, send_ack)` reads the stored
+result, claims that finish in the ingress database, calls `send_ack(record)`, and
+marks the task acked only if that succeeds and the job has not finished again.
+A second deliverer gets False without sending. A failed send clears the claim. A
+crash leaves a claim that expires after 300 s, then the ack is sent again with the
+same `record["ack_key"]`, so upstream must treat repeats of that key as one.
+`send_ack` runs on its own thread and `deliver` waits at most 600 s for it. Then it
+returns False and stops renewing the claim, and the same key is sent again after the
+claim expires. The hung call is not cancelled, so give `send_ack` its own shorter
+network timeout.
+
+The key is `<task_id>:<finished_at>`: the same for every resend of one finish, new
+when a requeued job finishes again. A new finish can be sent while an older one is
+still in flight, so upstream may receive the older result last; compare the time in
+the key and ignore older ones. For a manual ack, pass `--finished-at` with the value
+you sent. Without it the command acks whatever finish is current, including one
+that was never sent.
+
+Rollback is flag off: submit returns nothing and `deliver` does nothing. Before the
+old path takes over, run `ingress reconcile`. Tasks under `open` are still queued in
+bridgeq and `completed` ones are not acked, so running them again on the old path
+repeats work. Stop the bridgeq workers, then finish or ack those by hand.
+
+Equal-time re-finish fix (bfa6b42), two caveats:
+
+- It is a trigger on `jobs`, `ingress_finish_order`, created when ingress next opens
+  an existing database. With the flag off, `reconcile` and `ack` still do that. It
+  is stored in the database and rollback does not remove it.
+- A job that re-finished before the trigger existed, at exactly the time of an
+  earlier finish handed to upstream, is not repaired. It keeps the old key, so it
+  reads as acked if that finish was acked, and upstream takes a resend for a repeat.
+
 ## Not verified
 
 - The agent commands in `config.example.json` have not been run through bridgeq.

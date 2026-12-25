@@ -1,0 +1,90 @@
+"""A member sees only their own work and usage; other roles see everything."""
+import json
+import os
+import sys
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import test_app  # noqa: E402
+from abos import rbac  # noqa: E402
+
+
+class MemberTest(unittest.TestCase):
+    def setUp(self):
+        test_app.AppTest.setUp(self)
+        self.addCleanup(test_app.AppTest.tearDown, self)
+        users = rbac.Users(self.server.store.dir)
+        self.tokens = {name: users.add(name, role) for name, role in
+                       (("root", "admin"), ("alice", "member"), ("bob", "member"))}
+        self.server.hub.config.update("demo", {"preset": "demo"})
+
+    def call(self, who, path, body=None):
+        headers = {"Authorization": "Bearer " + self.tokens[who]}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers.update({"Content-Type": "application/json", "X-ABOS": "1"})
+        url = "http://127.0.0.1:%d%s" % (self.server.server_address[1], path)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data, headers),
+                                        timeout=10) as reply:
+                return reply.status, json.load(reply)
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    def drain(self):
+        for _ in range(10):
+            if not self.server.hub.tick(spawn=False):
+                return
+
+    def test_members_are_kept_apart(self):
+        job = self.call("alice", "/api/hub/chat", {"agent": "demo", "text": "alice secret"})[1]["id"]
+        run = self.call("alice", "/api/hub/runs", {"goal": "alice goal", "orchestrator": "demo",
+                                                 "workers": ["demo"]})[1]["id"]
+        self.call("alice", "/api/hub/trace", {"agent": "cli", "session": "s1", "kind": "note",
+                                            "detail": "alice session"})
+        self.drain()
+        for path in ("/api/hub/jobs", "/api/hub/runs", "/api/hub/sessions", "/api/hub/activity",
+                     "/api/hub/chat/demo", "/api/hub/state", "/api/hub/leaderboard",
+                     "/api/hub/metrics"):
+            status, seen = self.call("bob", path)
+            self.assertEqual(status, 200, path)
+            self.assertNotIn("alice", json.dumps(seen), path)
+        self.assertEqual(self.call("bob", "/api/hub/metrics")[1]["totals"]["attempts"], 0)
+        self.assertGreater(self.call("alice", "/api/hub/metrics")[1]["totals"]["attempts"], 1)
+        self.assertIn("alice secret", json.dumps(self.call("alice", "/api/hub/chat/demo")[1]))
+        for path in ("/api/hub/jobs/" + job, "/api/hub/runs/" + run):
+            self.assertEqual(self.call("alice", path)[0], 200)
+            self.assertEqual(self.call("bob", path)[0], 404)
+            self.assertEqual(self.call("root", path)[0], 200)
+        for action in ("cancel", "requeue", "priority"):
+            self.assertEqual(self.call("bob", "/api/hub/jobs/%s/%s" % (job, action),
+                                       {"priority": 9})[0], 404)
+        # every job a team run creates belongs to the person who started it
+        owners = {j["payload"]["hub"]["owner"] for j in self.server.hub.queue.list(limit=50)}
+        self.assertEqual(owners, {"alice"})
+
+    def test_members_cannot_reach_shared_data_or_settings(self):
+        for path in ("/api/tasks", "/api/agents", "/api/audit", "/api/audit/trail",
+                     "/api/vault/notes"):
+            self.assertEqual(self.call("alice", path)[0], 403, path)
+        for path in ("/api/settings", "/api/hub/agents/demo", "/api/hub/worker/claim"):
+            self.assertEqual(self.call("alice", path, {"agent": "demo"})[0], 403, path)
+        self.assertEqual(self.call("alice", "/api/me")[1],
+                         {"name": "alice", "role": "member", "sign_in": True})
+
+    def test_actions_are_audited_without_their_text(self):
+        self.call("alice", "/api/hub/chat", {"agent": "demo", "text": "do not log this"})
+        trail = self.call("root", "/api/audit/trail")[1]
+        row = next(r for r in trail["rows"] if r["action"] == "hub.chat")
+        self.assertEqual(row["by"], "alice")
+        self.assertTrue(trail["intact"])
+        self.assertNotIn("do not log this", json.dumps(trail))
+
+
+if __name__ == "__main__":
+    unittest.main()

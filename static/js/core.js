@@ -19,37 +19,44 @@ function fill(node, attrs, kids) {
   return node;
 }
 
+// Who is signed in. The server enforces the limits; this only hides what would be refused.
+export const me = { name: '', role: 'admin', sign_in: false };
+
 // The router registers how to redraw, so pages can ask for it without importing app.js.
 let redraw = async () => {};
 export const onRefresh = (fn) => { redraw = fn; };
 export const refresh = () => redraw();
 
-let asked = 0;
-function askToken() {
-  if (Date.now() - asked < 3000) return !!sessionStorage.getItem('abos-token');
-  const token = window.prompt('Access token (ABOS_TOKEN)');
-  asked = Date.now();
-  if (token) sessionStorage.setItem('abos-token', token.trim());
-  return !!token;
-}
+let prompts = 0;  // how many times the access token has been asked for
 
 export async function api(path, body) {
   const options = body === undefined ? {} : {
     method: 'POST', body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json', 'X-ABOS': '1' } };
-  const send = () => {
-    const token = sessionStorage.getItem('abos-token');
-    if (token) options.headers = { ...options.headers, Authorization: 'Bearer ' + token };
-    return fetch(path, options);
-  };
+  // Only needed once a token or users are configured; the token stays in this tab.
+  const token = sessionStorage.getItem('abosToken');
+  if (token) options.headers = { ...options.headers, Authorization: 'Bearer ' + token };
+  const seen = prompts;
   let reply, data;
   try {
-    reply = await send();
-    // only when the server was started with ABOS_TOKEN
-    if (reply.status === 401 && askToken()) reply = await send();
+    reply = await fetch(path, options);
     data = await reply.json();
   } catch (e) {
     throw new Error('Cannot reach the server. Check that server.py is still running.');
+  }
+  if (reply.status === 401) {
+    // Pages send several requests at once and each gets a 401. Ask only once:
+    // retry if the token changed since this one was sent, and give up if the
+    // question was already asked and left unanswered.
+    if (sessionStorage.getItem('abosToken') !== token) return api(path, body);
+    if (prompts === seen) {
+      prompts += 1;
+      const entered = (window.prompt('Access token') || '').trim();
+      if (entered && entered !== token) {
+        sessionStorage.setItem('abosToken', entered);
+        return api(path, body);
+      }
+    }
   }
   if (!reply.ok) throw new Error(data.error || 'Request failed (' + reply.status + ').');
   return data;

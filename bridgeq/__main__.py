@@ -1,4 +1,4 @@
-"""CLI: python3 -m bridgeq {submit,run,status,show,requeue,dashboard}"""
+"""CLI: python3 -m bridgeq {submit,from-msg,run,status,show,requeue,ingress,dashboard}"""
 import argparse
 import json
 import signal
@@ -7,26 +7,12 @@ import threading
 from pathlib import Path
 
 from . import context, dashboard, worker
+from .ingress import Ingress, from_message
 from .queue import Backpressure, Queue, chunk
 
 ROOT = Path(__file__).resolve().parent.parent
-# Only these task kinds are rerun automatically. Anything else (sends, posts,
-# unknown kinds) goes to the dead-letter queue on failure for a human to check.
-SAFE_KINDS = {"dev", "research", "draft", "review", "analysis"}
-
-
 def load_config(path):
     return json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
-
-
-def from_message(message):
-    """Turn an agentbus message file (dict) into a job spec."""
-    payload = message.get("payload") or {}
-    return {"agent": message["to"], "title": message.get("subject") or "",
-            "payload": {"body": message.get("body"), "data": payload,
-                        "from": message.get("from"), "message_id": message["id"]},
-            "idempotency_key": "msg:" + message["id"],
-            "retry_safe": payload.get("kind") in SAFE_KINDS}
 
 
 def expand(entries, config):
@@ -62,11 +48,31 @@ def main(argv=None):
     sub.add_parser("status")
     for name in ("show", "requeue"):
         sub.add_parser(name).add_argument("id")
+    i = sub.add_parser("ingress", help="Hermes ingress, off unless the config enables it")
+    i.add_argument("action", choices=("submit", "reconcile", "ack"))
+    i.add_argument("target", nargs="?", help="message file for submit, task id for ack")
+    i.add_argument("--finished-at", type=float,
+                   help="ack only this finish (finished_at from reconcile)")
     d = sub.add_parser("dashboard")
     d.add_argument("--port", type=int, default=8770)
     args = p.parse_args(argv)
 
     config = load_config(args.config)
+    if args.cmd == "ingress":     # before Queue(): flag off must not create a db
+        ingress = Ingress(config, args.db)
+        if args.action == "reconcile":
+            print(json.dumps(ingress.reconcile(), indent=2))
+            return 0
+        if not args.target:
+            p.error("ingress %s needs a target" % args.action)
+        if args.action == "ack":
+            return 0 if ingress.mark_acked(args.target, args.finished_at) else 1
+        try:
+            print(json.dumps(ingress.submit(load_config(args.target))))
+        except Backpressure as exc:
+            print("backpressure: %s" % exc, file=sys.stderr)
+            return 75
+        return 0
     queue = Queue(args.db, config.get("limits"))
 
     if args.cmd in ("submit", "from-msg"):

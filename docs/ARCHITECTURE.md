@@ -8,10 +8,15 @@ No framework and no build step. Edit a file, restart `server.py`, reload the pag
 | --- | --- |
 | `server.py` | Routes, request guards, security headers, key actions |
 | `tasks.py` | Task lifecycle, leases, failover, usage accounting |
+| `command.py` | Chat and voice command parsing, orchestrator feed |
 | `views.py` | Read models: what each GET endpoint returns |
 | `store.py` | JSON files and the hash chained audit log |
 | `validate.py` | Every config rule and limit bound |
 | `providers.py` | Agent catalogue, CLI detection, live key checks |
+| `hardware.py`, `models.py` | Machine detection, model admission and loading |
+| `adapters.py` | Plugin adapters run by bridgeq workers |
+| `rbac.py`, `export.py`, `backup.py` | Roles, audit export, backups |
+| `mcp.py`, `a2a.py`, `__main__.py` | Protocol servers and the `python3 -m abos` CLI |
 
 ## Hub (`hub/`)
 

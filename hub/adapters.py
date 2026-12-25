@@ -169,7 +169,9 @@ def _cli(agent, prompt, deadline, abort, cwd, on_event, on_text):
         paths = {n: os.path.join(tmp, n) for n in ("in", "out", "err")}
         with open(paths["in"], "w", encoding="utf-8") as handle:
             handle.write(prompt)
-        cmd = agent["cmd"] + (["--model", agent["model"]] if agent["model"] else [])
+        # tools that do not read stdin take the prompt where the command says {prompt}
+        cmd = [prompt if part == "{prompt}" else part for part in agent["cmd"]]
+        cmd += ["--model", agent["model"]] if agent["model"] else []
         workdir = os.path.expanduser(agent["cwd"]) if agent["cwd"] else (cwd or tmp)
         os.makedirs(workdir, exist_ok=True)
         try:

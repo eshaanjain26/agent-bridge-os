@@ -17,20 +17,20 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from hub import api as hub_api
 from hub.engine import Engine, HubError
 
-from . import providers, validate, vault as context_pool, views
+from . import command, providers, rbac, validate, vault as context_pool, views
 from .store import ROOT, Store
 from .tasks import TaskError, Tasks
 
 STATIC = os.path.join(ROOT, "static")
 DIAGRAMS = os.path.join(ROOT, "docs", "diagrams")
-PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context",
-         "/chat", "/queue", "/team", "/activity")
+PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context", "/command",
+         "/chat", "/queue", "/team", "/activity", "/monitor", "/audit")
 # Static files are an explicit allow list, so a request path is never turned into a file path.
 FILES = {"/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 FILES.update({"/js/%s.js" % name: ("js/%s.js" % name, "text/javascript")
               for name in ("app", "core", "charts", "overview", "setup", "mesh",
-                           "dashboard", "diagrams", "context", "chat", "queue", "team",
-                           "activity", "trail")})
+                           "dashboard", "diagrams", "context", "command", "chat", "queue",
+                           "team", "activity", "trail", "monitor", "audit")})
 MAX_BODY = 64 * 1024
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
@@ -39,7 +39,7 @@ SECURITY_HEADERS = (
     ("Referrer-Policy", "no-referrer"),
     ("Cross-Origin-Opener-Policy", "same-origin"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
-    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    ("Permissions-Policy", "camera=(), microphone=(self), geolocation=()"),
     ("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; "
                                 "form-action 'self'; frame-ancestors 'none'"),
 )
@@ -208,21 +208,16 @@ class Handler(BaseHTTPRequestHandler):
                 ["https://" + host for host in extra]:
             raise ApiError(403, "Origin not allowed.")
 
-    def _check_token(self, path):
-        if not self.server.token or not path.startswith("/api/"):
-            return
-        given = (self.headers.get("Authorization") or "").encode("utf-8", "replace")
-        if not hmac.compare_digest(given, ("Bearer " + self.server.token).encode()):
-            raise ApiError(401, "Sign in with the access token.")
-
     def _handle(self, method):
         try:
             self._check_host()
             path = self.path.split("?", 1)[0]
-            self._check_token(path)
+            self._check_access(path)
             method(path)
         except ApiError as error:
             self._send(error.status, {"error": str(error)})
+        except command.CommandError as error:
+            self._send(400, {"error": str(error)})
         except context_pool.VaultError as error:
             self._send(400, {"error": str(error)})
         except TaskError as error:
@@ -233,6 +228,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": str(error)})
         except Exception as error:
             self._send(500, {"error": "Internal error (%s)." % type(error).__name__})
+
+    def _check_access(self, path):
+        """Pages and static files stay open. The API needs a token once users exist or
+        ABOS_TOKEN is set; ABOS_TOKEN is the owner's token and acts as an admin."""
+        self.actor, self.role = "", "admin"
+        users = self.server.users
+        if not path.startswith("/api/") or not (users.enabled() or self.server.token):
+            return
+        header = self.headers.get("Authorization") or ""
+        if self.server.token and hmac.compare_digest(
+                header.encode("utf-8", "replace"), ("Bearer " + self.server.token).encode()):
+            self.actor = "owner"
+            return
+        who = users.authenticate(header)
+        if not who:
+            raise ApiError(401, "A valid access token is required.")
+        if not rbac.allows(who[1], rbac.permission_for(self.command, path)):
+            raise ApiError(403, "Your role does not allow this.")
+        self.actor, self.role = who
+
+    def _viewer(self):
+        """The name hub data is limited to, or None for people who see everything."""
+        return self.actor if self.role == "member" else None
 
     def do_GET(self):
         self._handle(self._get)
@@ -246,11 +264,22 @@ class Handler(BaseHTTPRequestHandler):
             name, kind = FILES.get(path, ("index.html", "text/html"))
             with open(os.path.join(STATIC, name), "rb") as handle:
                 return self._send(200, handle.read(), kind)
+        if path == "/api/me":
+            return self._send(200, {"name": self.actor, "role": self.role,
+                                    "sign_in": bool(self.actor)})
+        if path == "/api/audit/trail":
+            rows = store.audit_rows()
+            return self._send(200, {"intact": store.audit_intact(), "total": len(rows),
+                                    "rows": rows[-2000:][::-1]})
         if path.startswith(hub_api.PREFIX):
-            return self._send(200, hub_api.get(self.server.hub, path, urlsplit(self.path).query))
+            return self._send(200, hub_api.get(self.server.hub, path, urlsplit(self.path).query,
+                                               self._viewer()))
         tasks.sweep()
         if path == "/api/health":
-            return self._send(200, views.health(store))
+            full = views.health(store)
+            if self.role == "member":       # the shared board is not theirs to see
+                full = {k: full[k] for k in ("status", "version")}
+            return self._send(200, full)
         if path == "/api/agents":
             return self._send(200, views.agents(store))
         if path == "/api/tasks":
@@ -269,6 +298,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/audit":
             return self._send(200, {"intact": store.audit_intact(),
                                     "rows": store.audit_rows()[-100:][::-1]})
+        if path == "/api/orchestrator":
+            after = parse_qs(urlsplit(self.path).query).get("after", ["0"])[0]
+            if not after.isdigit():
+                raise ApiError(400, "after must be a whole number.")
+            return self._send(200, command.notices(store, int(after)))
         if path == "/api/config":
             return self._send(200, store.config())
         if path == "/api/diagrams":
@@ -301,7 +335,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post(self, path):
         if path.startswith(hub_api.PREFIX):
-            return self._send(*hub_api.post(self.server.hub, path, self._body(hub_api.MAX_BODY)))
+            body = self._body(hub_api.MAX_BODY)
+            status, reply = hub_api.post(self.server.hub, path, body, self.actor, self._viewer())
+            route = path[len(hub_api.PREFIX):]
+            if route != "trace" and not route.startswith("worker/"):
+                # who did what; never the prompt, answer or a key
+                self.server.store.audit("hub." + route.split("/")[0], by=self.actor or "local",
+                                        route=route, fields=sorted(body),
+                                        ref=str(reply.get("id") or "")[:40])
+            return self._send(status, reply)
         body = self._body()
         store, tasks = self.server.store, self.server.tasks
         match = re.match(r"^/api/agents/(\w+)$", path)
@@ -315,6 +357,9 @@ class Handler(BaseHTTPRequestHandler):
                                 body.get("lease_seconds"), body.get("max_attempts"),
                                 brief=body.get("brief", ""))
             return self._send(201, _public(task))
+        if path == "/api/command":
+            return self._send(200, command.run(store, tasks, self.server.vault.clean, body,
+                                               getattr(self, "actor", "")))
         if path == "/api/claim":
             # the only response that carries a lease id
             task = tasks.claim(body.get("agent"))
@@ -379,23 +424,26 @@ def _public(task):
     return copy
 
 
-def access_settings():
-    """(bind address, token, extra host names), refusing open access without a token."""
+def access_settings(data_dir=None):
+    """(bind address, token, extra host names), refusing open access without a sign-in."""
     bind = os.environ.get("ABOS_BIND") or "127.0.0.1"
     token = os.environ.get("ABOS_TOKEN", "")
     hosts = tuple(h.strip() for h in os.environ.get("ABOS_ALLOWED_HOSTS", "").split(",") if h.strip())
     if token and len(token) < 16:
         raise SystemExit("ABOS_TOKEN must be at least 16 characters.")
-    if not token and (hosts or bind not in ("127.0.0.1", "localhost")):
-        raise SystemExit("Set ABOS_TOKEN before opening the server beyond this machine.")
+    local = bind in ("127.0.0.1", "localhost")
+    if not token and (hosts or not local) and not (data_dir and rbac.Users(data_dir).list()):
+        raise SystemExit("Add a user or set ABOS_TOKEN before opening the server beyond this machine.")
     return bind, token, hosts
 
 
 def make_server(port, data_dir=None):
-    bind, token, hosts = access_settings()
+    store = Store(data_dir)
+    bind, token, hosts = access_settings(store.dir)
     server = Server((bind, port), Handler)
     server.token, server.allowed_hosts = token, hosts
-    server.store = Store(data_dir)
+    server.store = store
+    server.users = rbac.Users(server.store.dir)
     server.tasks = Tasks(server.store)
     server.vault = context_pool.for_store(server.store)
 

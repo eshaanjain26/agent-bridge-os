@@ -10,6 +10,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,6 +18,15 @@ import uuid
 from pathlib import Path
 
 RATE_LIMITED = 75
+ROOT = str(Path(__file__).resolve().parent.parent)
+
+
+def command_for(config):
+    """An agent runs "cmd", or a plugin "adapter" with its "options"."""
+    if config.get("adapter"):
+        return [sys.executable, "-m", "abos.adapters", config["adapter"],
+                json.dumps(config.get("options") or {})]
+    return config["cmd"]
 
 
 def _read_json(path):
@@ -95,10 +105,12 @@ def _execute(queue, job, config, stop, beat_s, lease_s):
         Path(stdin_path).write_text(text, encoding="utf-8")
         out_path, err_path = os.path.join(tmp, "out"), os.path.join(tmp, "err")
         env = dict(os.environ, BRIDGEQ_JOB_ID=job_id, BRIDGEQ_CHECKPOINT=ckpt)
+        if config.get("adapter"):
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [ROOT, env.get("PYTHONPATH")]))
 
         with open(stdin_path, "rb") as fin, open(out_path, "wb") as out, \
                 open(err_path, "wb") as err:
-            proc = subprocess.Popen(config["cmd"], stdin=fin, stdout=out, stderr=err,
+            proc = subprocess.Popen(command_for(config), stdin=fin, stdout=out, stderr=err,
                                     env=env, start_new_session=True,
                                     cwd=os.path.expanduser(config.get("cwd") or tmp))
         deadline = time.monotonic() + job["timeout_s"]
@@ -149,7 +161,7 @@ def _execute(queue, job, config, stop, beat_s, lease_s):
             except ValueError:
                 reply = stdout
             if isinstance(reply, dict) and reply.get("continue") is True:
-                queue.yield_(job_id, token)
+                queue.yield_(job_id, token, advanced=advanced)
             elif isinstance(reply, dict) and "result" in reply:
                 queue.complete(job_id, token, reply["result"], spawn=reply.get("spawn"))
             else:

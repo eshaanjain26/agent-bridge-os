@@ -36,6 +36,10 @@ CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created_at);
 CREATE INDEX IF NOT EXISTS jobs_run ON jobs(json_extract(payload, '$.hub.run_id'));
 CREATE INDEX IF NOT EXISTS jobs_thread ON jobs(json_extract(payload, '$.hub.thread'));
 """
+# A person's own work: their jobs, everything in their team runs, and what they reported.
+OWN_JOBS = "SELECT id FROM jobs WHERE json_extract(payload, '$.hub.owner')=?"
+OWN_RUNS = ("SELECT json_extract(payload, '$.hub.run_id') FROM jobs"
+            " WHERE json_extract(payload, '$.hub.owner')=?")
 KEEP_DAYS = 30
 MAX_DETAIL = 4000
 
@@ -45,6 +49,8 @@ class Trace:
         self.path, self.clean, self.clock = str(path), clean, clock
         with self._db() as con:
             con.executescript(SCHEMA)
+            if "owner" not in [r["name"] for r in con.execute("PRAGMA table_info(events)")]:
+                con.execute("ALTER TABLE events ADD COLUMN owner TEXT")
 
     @contextmanager
     def _db(self):
@@ -67,29 +73,35 @@ class Trace:
     # ---- steps --------------------------------------------------------
 
     def event(self, agent, kind, name="", detail="", job_id=None, run_id=None, source="hub",
-              session=None, input_tokens=None, output_tokens=None, ext_id=None, at=None):
+              session=None, input_tokens=None, output_tokens=None, ext_id=None, at=None,
+              owner=""):
         # secrets are removed before anything is written
         self.run("INSERT OR IGNORE INTO events(at,job_id,run_id,agent,source,session,kind,name,"
-                 "detail,input_tokens,output_tokens,ext_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                 "detail,input_tokens,output_tokens,ext_id,owner) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                  at or self.clock(), job_id, run_id, str(agent)[:60], source, session,
                  str(kind)[:40], self.clean(str(name or ""))[:120],
-                 self.clean(str(detail or ""))[:MAX_DETAIL], input_tokens, output_tokens, ext_id)
+                 self.clean(str(detail or ""))[:MAX_DETAIL], input_tokens, output_tokens, ext_id,
+                 owner)
 
-    def events(self, job_id=None, run_id=None, session=None, limit=500):
+    def events(self, job_id=None, run_id=None, session=None, limit=500, owner=None):
         where, value = (("job_id", job_id) if job_id else ("run_id", run_id) if run_id
                         else ("session", session) if session else (None, None))
+        clauses, args = ([where + "=?"], [value]) if where else ([], [])
+        if owner:
+            clauses.append("(owner=? OR job_id IN (%s) OR run_id IN (%s))" % (OWN_JOBS, OWN_RUNS))
+            args += [owner] * 3
         sql = "SELECT * FROM events%s ORDER BY id DESC LIMIT ?" % (
-            " WHERE %s=?" % where if where else "")
-        args = ([value] if where else []) + [max(1, min(int(limit), 2000))]
-        return self.rows(sql, *args)[::-1]
+            " WHERE " + " AND ".join(clauses) if clauses else "")
+        return self.rows(sql, *args, max(1, min(int(limit), 2000)))[::-1]
 
-    def sessions(self, limit=50):
+    def sessions(self, limit=50, owner=None):
         """Work reported by agents that run outside the hub."""
         return self.rows(
             "SELECT session, agent, MIN(at) started, MAX(at) last, COUNT(*) steps,"
             " SUM(kind='tool') tools, SUM(input_tokens) input_tokens,"
-            " SUM(output_tokens) output_tokens FROM events WHERE source='external'"
-            " GROUP BY session, agent ORDER BY last DESC LIMIT ?", limit)
+            " SUM(output_tokens) output_tokens FROM events WHERE source='external'%s"
+            " GROUP BY session, agent ORDER BY last DESC LIMIT ?"
+            % (" AND owner=?" if owner else ""), *([owner] if owner else []), limit)
 
     # ---- attempts -----------------------------------------------------
 
@@ -121,15 +133,55 @@ class Trace:
 
     # ---- reports ------------------------------------------------------
 
-    def leaderboard(self, days=7):
+    def attempts(self, since, owner=None):
+        return self.rows(
+            "SELECT job_id,agent,queued_s,finished-started AS took,started,outcome,error,"
+            "input_tokens,output_tokens,usage_source,cost_usd FROM attempts"
+            " WHERE started>=? AND outcome IS NOT NULL%s ORDER BY id"
+            % (" AND job_id IN (%s)" % OWN_JOBS if owner else ""),
+            since, *([owner] if owner else []))
+
+    def metrics(self, days=7, owner=None):
+        """Totals and a timeline: hours for up to two days, else days."""
+        step = 3600 if days <= 2 else 86400
+        now = self.clock()
+        offset = time.localtime(now).tm_gmtoff      # bucket on local days and hours
+        first = (int((now - days * 86400 + offset) // step) + 1) * step - offset
+        count = int((now - first) // step) + 1
+        buckets = [{"at": first + i * step, "ok": 0, "failed": 0, "input_tokens": 0,
+                    "output_tokens": 0} for i in range(count)]
+        rows = [r for r in self.attempts(first, owner) if r["outcome"] != "aborted"]
+        for row in rows:
+            bucket = buckets[min(count - 1, int((row["started"] - first) // step))]
+            bucket["ok" if row["outcome"] == "ok" else "failed"] += 1
+            bucket["input_tokens"] += row["input_tokens"] or 0
+            bucket["output_tokens"] += row["output_tokens"] or 0
+        ok = sum(r["outcome"] == "ok" for r in rows)
+        took = sorted(r["took"] for r in rows if r["outcome"] == "ok")
+        priced = [r["cost_usd"] for r in rows if r["cost_usd"] is not None]
+        failures = [{k: r[k] for k in ("job_id", "agent", "started", "outcome", "error")}
+                    for r in rows if r["outcome"] != "ok"][-20:][::-1]
+        return {"days": days, "step_s": step, "buckets": buckets, "failures": failures,
+                "totals": {
+                    "attempts": len(rows), "succeeded": ok,
+                    "success_rate": round(ok / len(rows), 3) if rows else None,
+                    "run_p50": round(statistics.median(took), 2) if took else None,
+                    "run_p95": round(took[int(.95 * (len(took) - 1))], 2) if took else None,
+                    "input_tokens": sum(r["input_tokens"] or 0 for r in rows),
+                    "output_tokens": sum(r["output_tokens"] or 0 for r in rows),
+                    "cost_usd": round(sum(priced), 4) if priced else None,
+                    "unpriced": len(rows) - len(priced),
+                    "estimated": sum(r["usage_source"] == "estimate" for r in rows)}}
+
+    def leaderboard(self, days=7, owner=None):
         since = self.clock() - days * 86400
-        rows = self.rows("SELECT agent,queued_s,finished-started AS took,outcome,input_tokens,"
-                         "output_tokens,usage_source,cost_usd FROM attempts"
-                         " WHERE started>=? AND outcome IS NOT NULL", since)
+        rows = self.attempts(since, owner)
         scores = {r["agent"]: r for r in self.rows(
             "SELECT agent, AVG(score) score, COUNT(*) judged,"
             " AVG(CASE verdict WHEN 'pass' THEN 1.0 WHEN 'revise' THEN 0.0 END) pass_rate"
-            " FROM scores WHERE at>=? GROUP BY agent", since)}
+            " FROM scores WHERE at>=?%s GROUP BY agent"
+            % (" AND run_id IN (%s)" % OWN_RUNS if owner else ""),
+            since, *([owner] if owner else []))}
         by_agent = {}
         for row in rows:
             if row["outcome"] != "aborted":     # cancelled by a person, not the agent's doing

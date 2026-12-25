@@ -239,7 +239,7 @@ class RouterTest(Base):
         self.drain()
         self.assertEqual(self.job(high)["status"], "done")
         self.assertEqual(self.job(low)["status"], "queued")     # budget spent
-        self.assertEqual(self.job(gone)["reason"], "cancelled")
+        self.assertEqual(self.job(gone)["reason"], "canceled")
 
     def test_secrets_in_a_reply_are_removed(self):
         self.engine.clean = self.engine.trace.clean = lambda t: t.replace("sk-leak", "[redacted]")
@@ -463,6 +463,13 @@ class HardeningTest(unittest.TestCase):
             connection.request("GET", "/dashboard", headers={"Host": host})
             self.assertEqual(connection.getresponse().status, code, host)
             connection.close()
+
+    def test_command_can_take_the_prompt_as_an_argument(self):
+        agent = resolve("h", {"preset": "hermes-cli", "cmd": [
+            sys.executable, "-c", "import sys; print('got ' + sys.argv[1])", "{prompt}"]})
+        reply = adapters.run(agent, [{"role": "user", "content": "-x; $(no shell)"}])
+        self.assertIn("got", reply.text)
+        self.assertIn("-x; $(no shell)", reply.text)
 
 
 if __name__ == "__main__":

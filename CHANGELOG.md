@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- `member` role: each person sees only their own hub chats, tasks, runs, usage and reports.
+- Hub actions are written to the audit log with who did them.
+- Monitor and Audit pages, a side navigation and a dark theme.
+- `hermes-cli` preset. The `gemini` preset now uses `gemini-flash-lite-latest`.
+
+## Unreleased (command page)
+
+### Added
+- Command page: abort, modify, update and status by chat or voice, with a confirm step.
+- `aborted` task status and an orchestrator feed at `GET /api/orchestrator`.
+- `Permissions-Policy` now allows the microphone for this page's own origin.
+
+## 0.4.0 - 2026-12-20
+
+### Added
+- Hardware detection (RAM, CPU, GPU, disk, OS) and memory-aware local model loading.
+- Plugin adapters for bridgeq workers, including a resumable Ollama adapter.
+- MCP server (stdio) and an A2A gateway subset.
+- Optional role-based tokens, audit export, and checksummed backup and restore.
+- Job cancel, and optional unlimited resume while the checkpoint keeps advancing.
+- Backups need a second flag to include API keys. The macOS free-memory estimate is lower
+  under memory pressure. The web page asks for the access token once, not once per request.
+- Federation design (`docs/FEDERATION.md`, not implemented).
+
 ## 0.4.0 - 2026-12-25
 
 ### Added

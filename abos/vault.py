@@ -249,7 +249,7 @@ class Vault:
             body = (body.rstrip() + "\n\n" + block) if body.strip() else block
         meta.update(extra or {})
         merged = _strings(meta.get("tags"))
-        statuses = ("queued", "leased", "done", "failed")
+        statuses = ("queued", "leased", "done", "failed", "aborted")
         if kind == "task":  # a task has one current status
             merged = [t for t in merged if t not in statuses]
         meta.update({"id": note_id, "type": kind, "title": " ".join(title.split())[:200],
