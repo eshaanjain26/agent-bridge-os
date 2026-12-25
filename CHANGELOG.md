@@ -5,6 +5,7 @@
 - `member` role: each person sees only their own hub chats, tasks, runs, usage and reports.
 - Hub actions are written to the audit log with who did them.
 - Monitor and Audit pages, a side navigation and a dark theme.
+- `hermes-cli` preset. The `gemini` preset now uses `gemini-flash-lite-latest`.
 
 ## Unreleased (command page)
 

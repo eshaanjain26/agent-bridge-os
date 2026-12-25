@@ -464,6 +464,13 @@ class HardeningTest(unittest.TestCase):
             self.assertEqual(connection.getresponse().status, code, host)
             connection.close()
 
+    def test_command_can_take_the_prompt_as_an_argument(self):
+        agent = resolve("h", {"preset": "hermes-cli", "cmd": [
+            sys.executable, "-c", "import sys; print('got ' + sys.argv[1])", "{prompt}"]})
+        reply = adapters.run(agent, [{"role": "user", "content": "-x; $(no shell)"}])
+        self.assertIn("got", reply.text)
+        self.assertIn("-x; $(no shell)", reply.text)
+
 
 if __name__ == "__main__":
     unittest.main()

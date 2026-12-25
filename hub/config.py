@@ -23,7 +23,7 @@ PRESETS = {
     "openrouter-free": _api("https://openrouter.ai/api/v1", "openrouter/free", "openrouter",
                             "OPENROUTER_API_KEY", 15),
     "gemini": _api("https://generativelanguage.googleapis.com/v1beta/openai",
-                   "gemini-flash-latest", "gemini", "GEMINI_API_KEY", 8),
+                   "gemini-flash-lite-latest", "gemini", "GEMINI_API_KEY", 8),
     "groq": _api("https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "", "GROQ_API_KEY", 8),
     "anthropic": _api("https://api.anthropic.com/v1", "claude-sonnet-5-6", "claude",
                       "ANTHROPIC_API_KEY", kind="anthropic"),
@@ -38,6 +38,8 @@ PRESETS = {
                   "cmd": ["codex", "exec", "--json", "--skip-git-repo-check", "-"]},
     # without --skip-trust it refuses to run headless in a folder it has not seen
     "gemini-cli": {"type": "cli", "cmd": ["gemini", "--skip-trust"]},
+    # takes the prompt as an argument, so other programs on this machine can see it
+    "hermes-cli": {"type": "cli", "cmd": ["hermes", "-z", "{prompt}"]},
     "remote": {"type": "remote", "specialty": "a worker on another machine pulls its jobs"},
 }
 # only these presets have no stored key, so their address is safe to change from the API
