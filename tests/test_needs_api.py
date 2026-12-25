@@ -56,7 +56,7 @@ class Base(unittest.TestCase):
         users = rbac.Users(self.tmp.name)
         if not users.list():
             users.add("root", "admin")
-        return users.add(name, role)
+        return users.add(name, role, "claude" if role == "worker" else None)
 
     def ask(self, token=None, key="k1", kind="approval", **extra):
         body = dict({"kind": kind, "job_id": "job-1", "agent": "claude", "title": "Go?",

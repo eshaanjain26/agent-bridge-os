@@ -250,6 +250,7 @@ class Handler(BaseHTTPRequestHandler):
         """Pages and static files stay open. The API needs a token once users exist or
         ABOS_TOKEN is set; ABOS_TOKEN is the owner's token and acts as an admin."""
         self.actor, self.role = "", "admin"
+        self.agent = None               # set for workers only
         users = self.server.users
         if not path.startswith("/api/") or not (users.enabled() or self.server.token):
             return
@@ -264,6 +265,18 @@ class Handler(BaseHTTPRequestHandler):
         if not rbac.allows(who[1], rbac.permission_for(self.command, path)):
             raise ApiError(403, "Your role does not allow this.")
         self.actor, self.role = who
+        if self.role == "worker":
+            self.agent = users.agent_of(self.actor)
+
+    def _only_as(self, agent):
+        """A worker's token cannot act for any other agent."""
+        if self.agent is not None and agent != self.agent:
+            raise ApiError(403, "This token may only act as agent %s." % self.agent)
+
+    def _only_as_holder(self, task_id):
+        task = self.server.store.tasks().get(task_id)
+        if task:                        # an unknown id is refused further on
+            self._only_as(task["agent"])
 
     def _viewer(self):
         """The name hub data is limited to, or None for people who see everything."""
@@ -359,6 +372,13 @@ class Handler(BaseHTTPRequestHandler):
             if path.endswith(("/requeue", "/requeue-dead")):
                 # a revived job must not inherit approvals from the run that ended
                 self.server.inbox.void_ended()
+            worker = re.match(r"^/api/hub/worker/(claim|heartbeat|finish)$", path)
+            if worker and worker.group(1) == "claim":
+                self._only_as(body.get("agent"))
+            elif worker:
+                job = self.server.hub.queue.get(str(body.get("id")))
+                if job:
+                    self._only_as(job["agent"])
             status, reply = hub_api.post(self.server.hub, path, body, self.actor, self._viewer())
             route = path[len(hub_api.PREFIX):]
             if route != "trace" and not route.startswith("worker/"):
@@ -370,6 +390,10 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         store, tasks = self.server.store, self.server.tasks
         if path == "/api/needs" or path.startswith("/api/needs/") or path == "/api/ledger":
+            if path == "/api/needs" or path.endswith("/authorize"):
+                self._only_as(body.get("agent"))
+            elif path == "/api/ledger" and body.get("agent"):
+                self._only_as(body.get("agent"))
             status, reply = self.server.inbox.post(path, body, self.actor)
             return self._send(status, reply)
         match = re.match(r"^/api/agents/(\w+)$", path)
@@ -390,6 +414,7 @@ class Handler(BaseHTTPRequestHandler):
                                                getattr(self, "actor", "")))
         if path == "/api/claim":
             # the only response that carries a lease id
+            self._only_as(body.get("agent"))
             task = tasks.claim(body.get("agent"))
             reply = {"task": task}
             if task:
@@ -403,6 +428,7 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             task_id, action = match.groups()
             lease = body.get("lease_id")
+            self._only_as_holder(task_id)
             if action == "retry":
                 self.server.inbox.void_ended()
                 task = tasks.retry(task_id)
@@ -416,6 +442,7 @@ class Handler(BaseHTTPRequestHandler):
         match = re.match(r"^/api/tasks/([\w-]+)/checkpoint$", path)
         if match:
             # saving progress also renews the lease, and needs the current one
+            self._only_as_holder(match.group(1))
             task = tasks.heartbeat(match.group(1), body.get("lease_id"))
             return self._send(200, self.server.vault.checkpoint(
                 task["id"], task["agent"], body.get("summary"), body.get("next", "")))

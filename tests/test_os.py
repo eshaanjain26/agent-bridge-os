@@ -360,7 +360,8 @@ class RouteAuthTest(Temp):
         port = start(self, server.make_server(0, self.tmp))
         users = rbac.Users(self.tmp)
         order = ("admin", "operator", "worker", "viewer")  # most to least powerful
-        tokens = {role: users.add(role, role) for role in order}
+        tokens = {role: users.add(role, role, "claude" if role == "worker" else None)
+                  for role in order}
         for needed, path, body in ROUTES:
             with self.subTest(path=path, post=body is not None):
                 self.assertEqual(call(port, path, body=body)[0], 401)

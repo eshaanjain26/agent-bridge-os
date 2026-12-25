@@ -408,7 +408,7 @@ class Needs:
             "AND state IN ('pending','approved')")]
 
     def cancel_job(self, job_id, actor="system"):
-        """The job was cancelled: nothing it asked for may run."""
+        """The job ended: nothing it asked for may run."""
         with self.db.tx() as con:
             for row in con.execute(
                     "SELECT * FROM items WHERE job_id=? AND source='api' AND consumed_at IS NULL "

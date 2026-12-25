@@ -30,6 +30,12 @@ agent has to fetch its item and, for an approval, call `authorize` before acting
 - You cannot approve a request made with your own token. Give each agent its own
   `worker` user.
 - `worker` users can ask, authorize and write ledger events. They cannot decide.
+- A worker token acts for one agent: the one named in
+  `python3 -m abos users add <name> worker <agent>`, or else the user name. Claiming,
+  acking, finishing, asking or authorizing as another agent is a 403. Workers added
+  before this rule, whose name is not their agent, must be removed and added again.
+- When a job succeeds, fails or is cancelled, its unused approvals and unanswered
+  questions are cancelled.
   `member` users see none of this.
 
 ## Retry safety for `/api/tasks`

@@ -32,7 +32,7 @@ class Users:
             return {}
         if not isinstance(data, dict) or not all(
                 isinstance(u, dict) and u.get("role") in ROLES and isinstance(u.get("hash"), str)
-                for u in data.values()):
+                and isinstance(u.get("agent", ""), str) for u in data.values()):
             raise ValueError("users.json is damaged")
         return data
 
@@ -49,12 +49,19 @@ class Users:
         except ValueError:
             return True
 
-    def add(self, name, role):
-        """Returns the token. It is shown once and cannot be recovered."""
+    def add(self, name, role, agent=None):
+        """Returns the token. It is shown once and cannot be recovered.
+
+        A worker token acts for one agent only: `agent`, or else the user name."""
         if not re.match(r"^[\w.-]{1,40}$", name or ""):
             raise ValueError("name must be 1-40 letters, digits, dot, dash or underscore")
         if role not in ROLES:
             raise ValueError("role must be one of: %s" % ", ".join(ROLES))
+        if agent is not None:
+            if role != "worker":
+                raise ValueError("only a worker is bound to an agent")
+            if not re.match(r"^[\w.-]{1,40}$", agent):
+                raise ValueError("agent must be 1-40 letters, digits, dot, dash or underscore")
         data = self._load()
         if name in data:
             raise ValueError("user already exists")
@@ -62,6 +69,8 @@ class Users:
             raise ValueError("the first user must be an admin")
         token = "abos_" + secrets.token_urlsafe(32)
         data[name] = {"role": role, "hash": _hash(token)}
+        if agent is not None:
+            data[name]["agent"] = agent
         self._save(data)
         return token
 
@@ -76,6 +85,10 @@ class Users:
 
     def list(self):
         return {name: user["role"] for name, user in self._load().items()}
+
+    def agent_of(self, name):
+        """The one agent this worker may act for."""
+        return self._load()[name].get("agent") or name
 
     def authenticate(self, header):
         """(name, role) for an "Authorization: Bearer ..." value, else None."""

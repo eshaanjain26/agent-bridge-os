@@ -45,11 +45,11 @@ class Inbox:
         self.lock = threading.RLock()
 
     def _ended(self, job_id):
-        """The attempt that asked was cancelled or failed, so nothing it asked for may run."""
+        """The job succeeded, failed or was cancelled, so nothing it asked for may run."""
         job = self.engine.queue.get(job_id)
         task = self.tasks.store.tasks().get(job_id)
-        return bool(job and job["status"] == "dead"
-                    or task and task["status"] in ("aborted", "failed"))
+        return bool(job and job["status"] in ("done", "dead")
+                    or task and task["status"] in ("done", "aborted", "failed"))
 
     def void_ended(self, job_ids=None):
         """Cancel the unused approvals and questions of ended jobs. Dead leases are
