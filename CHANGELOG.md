@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `member` role: each person sees only their own hub chats, tasks, runs, usage and reports.
+- Hub actions are written to the audit log with who did them.
+
+## Unreleased (command page)
+
 ### Added
 - Command page: abort, modify, update and status by chat or voice, with a confirm step.
 - `aborted` task status and an orchestrator feed at `GET /api/orchestrator`.
@@ -18,6 +23,20 @@
 - Backups need a second flag to include API keys. The macOS free-memory estimate is lower
   under memory pressure. The web page asks for the access token once, not once per request.
 - Federation design (`docs/FEDERATION.md`, not implemented).
+
+## 0.4.0 - 2026-12-25
+
+### Added
+- Hub: chat, team runs with orchestrator, workers and judge, a prioritised queue with
+  failover and retries, activity trails, leaderboard and bottlenecks (`hub/`, `docs/HUB.md`).
+- Workers on other machines, and reporting from agents run outside the app.
+- Optional access token and extra host names. Retry for failed tasks.
+
+### Fixed
+- Damaged task file, unflushed writes, slow audit check, small connection backlog,
+  claim cost on long backlogs, parent of a requeued sub-job, dashboard HTTP 500 on odd
+  job files, Gemini CLI refusing to run headless.
+- The old dashboard answers only to localhost, Tailscale names and listed hosts.
 
 ## 0.3.0 - 2026-12-20
 

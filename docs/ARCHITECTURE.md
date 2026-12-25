@@ -18,6 +18,19 @@ No framework and no build step. Edit a file, restart `server.py`, reload the pag
 | `rbac.py`, `export.py`, `backup.py` | Roles, audit export, backups |
 | `mcp.py`, `a2a.py`, `__main__.py` | Protocol servers and the `python3 -m abos` CLI |
 
+## Hub (`hub/`)
+
+| File | Owns |
+| --- | --- |
+| `engine.py` | Claiming, running, failover, team runs, judging |
+| `adapters.py` | One prompt on one agent: HTTP stream, command line tool, demo |
+| `config.py` | Presets and validation of `data/hub.json` |
+| `trace.py` | Steps, attempts, scores, leaderboard |
+| `api.py` | `/api/hub/` routes |
+| `remote.py`, `report.py` | Worker on another machine; reporting from outside agents |
+
+The queue itself is `bridgeq/queue.py`. Data lives in `data/hub.db`.
+
 ## Frontend (`static/`)
 
 | File | Owns |

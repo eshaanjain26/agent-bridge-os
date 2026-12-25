@@ -205,6 +205,23 @@ class Tasks:
             self.store.save_tasks(tasks)
             return task
 
+    def retry(self, task_id):
+        """Put a failed task back in the queue with a fresh set of attempts."""
+        with self.store.lock:
+            tasks = self.store.tasks()
+            task = tasks.get(task_id)
+            if not task:
+                raise TaskError("Unknown task.")
+            if task["status"] != "failed":
+                raise TaskError("Only failed tasks can be retried.")
+            task.update(status="queued", attempts=0, tried=[], lease=None,
+                        agent=task["requested_agent"])
+            task.pop("finished", None)
+            _event(task, "requeued", task["agent"], "manual retry")
+            self.store.save_tasks(tasks)
+            self.store.audit("task.requeued", task=task_id, agent=task["agent"])
+            return task
+
     def _next_agent(self, task, config):
         for agent in task["fallbacks"]:
             if agent not in task["tried"] and (task["demo"] or config["agents"][agent]["enabled"]):

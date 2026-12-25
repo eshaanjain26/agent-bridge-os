@@ -1,11 +1,21 @@
-"""HTTP server. Binds to loopback only."""
+"""HTTP server. Binds to loopback only, unless a token is set.
+
+ABOS_TOKEN          require "Authorization: Bearer <token>" on every /api/ call
+ABOS_ALLOWED_HOSTS  extra Host names to accept (behind a proxy or tunnel); needs a token
+ABOS_BIND           listen address, default 127.0.0.1; anything else needs a token
+"""
+import hmac
 import json
 import os
 import re
+import signal
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
+
+from hub import api as hub_api
+from hub.engine import Engine, HubError
 
 from . import command, providers, rbac, validate, vault as context_pool, views
 from .store import ROOT, Store
@@ -13,12 +23,14 @@ from .tasks import TaskError, Tasks
 
 STATIC = os.path.join(ROOT, "static")
 DIAGRAMS = os.path.join(ROOT, "docs", "diagrams")
-PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context", "/command")
+PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context", "/command",
+         "/chat", "/queue", "/team", "/activity")
 # Static files are an explicit allow list, so a request path is never turned into a file path.
 FILES = {"/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 FILES.update({"/js/%s.js" % name: ("js/%s.js" % name, "text/javascript")
               for name in ("app", "core", "charts", "overview", "setup", "mesh",
-                           "dashboard", "diagrams", "context", "command")})
+                           "dashboard", "diagrams", "context", "command", "chat", "queue",
+                           "team", "activity", "trail")})
 MAX_BODY = 64 * 1024
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
@@ -157,6 +169,12 @@ def diagrams():
     return result
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # The default backlog of 5 drops connections when many agents poll at once.
+    request_queue_size = 128
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AgentBridgeOS"
     sys_version = ""  # do not advertise the Python version
@@ -181,18 +199,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_host(self):
         port = self.server.server_address[1]
-        allowed = ("127.0.0.1:%d" % port, "localhost:%d" % port)
-        if self.headers.get("Host") not in allowed:
+        local = ("127.0.0.1:%d" % port, "localhost:%d" % port)
+        extra = self.server.allowed_hosts
+        if self.headers.get("Host") not in local + extra:
             raise ApiError(403, "Host not allowed.")
         origin = self.headers.get("Origin")
-        if origin and origin not in ["http://" + host for host in allowed]:
+        if origin and origin not in ["http://" + host for host in local + extra] + \
+                ["https://" + host for host in extra]:
             raise ApiError(403, "Origin not allowed.")
 
     def _handle(self, method):
         try:
             self._check_host()
             path = self.path.split("?", 1)[0]
-            self._check_role(path)
+            self._check_access(path)
             method(path)
         except ApiError as error:
             self._send(error.status, {"error": str(error)})
@@ -202,20 +222,35 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": str(error)})
         except TaskError as error:
             self._send(409, {"error": str(error)})
+        except hub_api.NotFound as error:
+            self._send(404, {"error": str(error)})
+        except HubError as error:
+            self._send(400, {"error": str(error)})
         except Exception as error:
             self._send(500, {"error": "Internal error (%s)." % type(error).__name__})
 
-    def _check_role(self, path):
-        """Pages and static files stay open; the API needs a token once users exist."""
+    def _check_access(self, path):
+        """Pages and static files stay open. The API needs a token once users exist or
+        ABOS_TOKEN is set; ABOS_TOKEN is the owner's token and acts as an admin."""
+        self.actor, self.role = "", "admin"
         users = self.server.users
-        if not path.startswith("/api/") or not users.enabled():
+        if not path.startswith("/api/") or not (users.enabled() or self.server.token):
             return
-        who = users.authenticate(self.headers.get("Authorization"))
+        header = self.headers.get("Authorization") or ""
+        if self.server.token and hmac.compare_digest(
+                header.encode("utf-8", "replace"), ("Bearer " + self.server.token).encode()):
+            self.actor = "owner"
+            return
+        who = users.authenticate(header)
         if not who:
             raise ApiError(401, "A valid access token is required.")
         if not rbac.allows(who[1], rbac.permission_for(self.command, path)):
             raise ApiError(403, "Your role does not allow this.")
-        self.actor = who[0]
+        self.actor, self.role = who
+
+    def _viewer(self):
+        """The name hub data is limited to, or None for people who see everything."""
+        return self.actor if self.role == "member" else None
 
     def do_GET(self):
         self._handle(self._get)
@@ -229,6 +264,16 @@ class Handler(BaseHTTPRequestHandler):
             name, kind = FILES.get(path, ("index.html", "text/html"))
             with open(os.path.join(STATIC, name), "rb") as handle:
                 return self._send(200, handle.read(), kind)
+        if path == "/api/me":
+            return self._send(200, {"name": self.actor, "role": self.role,
+                                    "sign_in": bool(self.actor)})
+        if path == "/api/audit/trail":
+            rows = store.audit_rows()
+            return self._send(200, {"intact": store.audit_intact(), "total": len(rows),
+                                    "rows": rows[-2000:][::-1]})
+        if path.startswith(hub_api.PREFIX):
+            return self._send(200, hub_api.get(self.server.hub, path, urlsplit(self.path).query,
+                                               self._viewer()))
         tasks.sweep()
         if path == "/api/health":
             return self._send(200, views.health(store))
@@ -266,7 +311,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, vault_get(self.server.vault, store.tasks(), path, query))
         raise ApiError(404, "Not found.")
 
-    def _body(self):
+    def _body(self, limit=MAX_BODY):
         if self.headers.get("X-ABOS") != "1":
             raise ApiError(403, "Missing X-ABOS: 1 header.")
         if not (self.headers.get("Content-Type") or "").startswith("application/json"):
@@ -275,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise ApiError(400, "Bad Content-Length.")
-        if not 0 <= length <= MAX_BODY:
+        if not 0 <= length <= limit:
             raise ApiError(413, "Body too large.")
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
@@ -286,6 +331,16 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def _post(self, path):
+        if path.startswith(hub_api.PREFIX):
+            body = self._body(hub_api.MAX_BODY)
+            status, reply = hub_api.post(self.server.hub, path, body, self.actor, self._viewer())
+            route = path[len(hub_api.PREFIX):]
+            if route != "trace" and not route.startswith("worker/"):
+                # who did what; never the prompt, answer or a key
+                self.server.store.audit("hub." + route.split("/")[0], by=self.actor or "local",
+                                        route=route, fields=sorted(body),
+                                        ref=str(reply.get("id") or "")[:40])
+            return self._send(status, reply)
         body = self._body()
         store, tasks = self.server.store, self.server.tasks
         match = re.match(r"^/api/agents/(\w+)$", path)
@@ -313,11 +368,13 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as error:
                     reply["context_error"] = type(error).__name__
             return self._send(200, reply)
-        match = re.match(r"^/api/tasks/([\w-]+)/(heartbeat|complete|fail)$", path)
+        match = re.match(r"^/api/tasks/([\w-]+)/(heartbeat|complete|fail|retry)$", path)
         if match:
             task_id, action = match.groups()
             lease = body.get("lease_id")
-            if action == "heartbeat":
+            if action == "retry":
+                task = tasks.retry(task_id)
+            elif action == "heartbeat":
                 task = tasks.heartbeat(task_id, lease)
             elif action == "complete":
                 task = tasks.complete(task_id, lease, body.get("usage"), body.get("model"))
@@ -364,10 +421,25 @@ def _public(task):
     return copy
 
 
+def access_settings(data_dir=None):
+    """(bind address, token, extra host names), refusing open access without a sign-in."""
+    bind = os.environ.get("ABOS_BIND") or "127.0.0.1"
+    token = os.environ.get("ABOS_TOKEN", "")
+    hosts = tuple(h.strip() for h in os.environ.get("ABOS_ALLOWED_HOSTS", "").split(",") if h.strip())
+    if token and len(token) < 16:
+        raise SystemExit("ABOS_TOKEN must be at least 16 characters.")
+    local = bind in ("127.0.0.1", "localhost")
+    if not token and (hosts or not local) and not (data_dir and rbac.Users(data_dir).list()):
+        raise SystemExit("Add a user or set ABOS_TOKEN before opening the server beyond this machine.")
+    return bind, token, hosts
+
+
 def make_server(port, data_dir=None):
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.daemon_threads = True
-    server.store = Store(data_dir)
+    store = Store(data_dir)
+    bind, token, hosts = access_settings(store.dir)
+    server = Server((bind, port), Handler)
+    server.token, server.allowed_hosts = token, hosts
+    server.store = store
     server.users = rbac.Users(server.store.dir)
     server.tasks = Tasks(server.store)
     server.vault = context_pool.for_store(server.store)
@@ -380,6 +452,10 @@ def make_server(port, data_dir=None):
 
     server.store.on_tasks = mirror
     mirror(server.store.tasks())
+    known = context_pool.known_keys(server.store)
+    server.hub = Engine(server.store.dir,
+                        lambda name: server.store.secrets().get(name, {}).get("key", ""),
+                        lambda text: context_pool.redact(text, known()))
     return server
 
 
@@ -395,5 +471,18 @@ def serve(port, data_dir=None):
                 print("sweep failed:", type(error).__name__, flush=True)
 
     threading.Thread(target=sweeper, daemon=True).start()
+    server.hub.start()
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, stop)
     print("Agent Bridge OS on http://127.0.0.1:%d" % port, flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.hub.shutdown()       # hand running jobs back to the queue
+        server.server_close()

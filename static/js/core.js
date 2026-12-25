@@ -30,7 +30,7 @@ export async function api(path, body) {
   const options = body === undefined ? {} : {
     method: 'POST', body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json', 'X-ABOS': '1' } };
-  // Only needed once users are configured; the token stays in this tab.
+  // Only needed once a token or users are configured; the token stays in this tab.
   const token = sessionStorage.getItem('abosToken');
   if (token) options.headers = { ...options.headers, Authorization: 'Bearer ' + token };
   const seen = prompts;

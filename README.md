@@ -1,9 +1,23 @@
 # Agent Bridge OS
 
-A local control plane for a mesh of AI agents: setup wizard, task leases with failover,
-and an observability dashboard. Python 3.9+, standard library only, no build step.
+One place to run your AI agents as a team, and to see everything they do. Chat with any
+of them, let one orchestrate while others work and another judges, and follow every step,
+token and failure. Python 3.9+, standard library only, no build step.
 
 Agents: Muse, Hermes, Claude Code, Gemini, DeepSeek, Codex, Grok, OpenRouter.
+
+## The hub
+
+- **Chat** with any agent: vendor APIs, free tiers, local Ollama, or the Claude Code,
+  Codex and Gemini command line tools.
+- **Team runs**: orchestrator, parallel workers, judge, revisions.
+- **Queue** with priorities, retries, fallbacks and a failed list you can rerun.
+- **Activity**: trails, tokens, cost, leaderboard, bottlenecks, including agents you run
+  outside the app.
+- Workers on other machines join over HTTP.
+
+Try it with no API key: run the server, open `/team`, add a `demo` agent.
+Details in [docs/HUB.md](docs/HUB.md).
 
 ## Screenshots
 
@@ -41,9 +55,9 @@ To find your way around the code, read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 
 ## What it does and does not do
 
-- The server tracks tasks, leases, usage and keys. It does not call models or launch
-  agents; your agent workers pull work through the API below. The optional bridgeq
-  workers and local model adapter do run agents and models. See [docs/OS.md](docs/OS.md).
+- The hub calls models and launches command line agents for the agents you add there.
+  The older task API is separate: your workers pull work from it. The optional bridgeq
+  workers and local model adapter also run agents and models ([docs/OS.md](docs/OS.md)).
 - "CLI found" means the program is on the machine. It does not prove you are signed in.
 - Live key tests exist for Claude, Gemini, DeepSeek, Codex, Grok and OpenRouter. Muse and
   Hermes get a format check only. Live tests have not been run against real vendors by the
@@ -86,14 +100,15 @@ page shows the graph and previews each pack. See [docs/CONTEXT-POOL.md](docs/CON
 
 ## Security
 
-- Listens on 127.0.0.1 only and checks `Host` and `Origin`.
+- Listens on 127.0.0.1 unless `ABOS_TOKEN` is set, and checks `Host` and `Origin`.
 - Sends a strict Content Security Policy (no inline script or style, no outside assets),
   plus no-sniff, no-framing, no-referrer and same-origin headers. No CORS is allowed.
 - Keys are stored in plain text in `data/secrets.json` with mode 600. `data/` is in
   `.gitignore`. The API only ever returns a masked key.
 - By default there is no login: any program on this machine, run by any user, can call
-  the API, including changing settings or deleting keys. Add users to require role based
-  tokens ([docs/OS.md](docs/OS.md)). Do not expose the port either way.
+  the API, including changing settings, deleting keys and running your agents. Add users
+  to require role based tokens ([docs/OS.md](docs/OS.md)) or set `ABOS_TOKEN`
+  ([docs/HUB.md](docs/HUB.md)).
 - Task titles, briefs and error text are stored as given in `data/`. The vault redacts
   key-shaped strings, but do not put secrets in them.
 - The audit log is hash chained, which shows accidental or casual edits. It is not proof

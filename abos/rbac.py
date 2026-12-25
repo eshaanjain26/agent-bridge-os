@@ -11,10 +11,12 @@ import re
 import secrets
 
 ROLES = {
+    # sees only their own hub work and usage; no shared board, audit or settings
+    "member": {"own", "submit", "report"},
     "viewer": {"read"},
-    "worker": {"read", "work"},
-    "operator": {"read", "work", "submit", "audit"},
-    "admin": {"read", "work", "submit", "audit", "admin"},
+    "worker": {"read", "work", "report"},
+    "operator": {"read", "work", "submit", "audit", "report"},
+    "admin": {"read", "work", "submit", "audit", "admin", "report"},
 }
 
 
@@ -95,13 +97,28 @@ def _hash(token):
 
 
 def allows(role, permission):
+    if permission is None:
+        return role in ROLES
+    if permission == "hub-read":
+        return bool({"read", "own"} & ROLES.get(role, set()))
     return permission in ROLES.get(role, ())
 
 
 def permission_for(method, path):
     """Permission needed for a route on the main server. Unknown writes need admin."""
     if method == "GET":
-        return "audit" if path == "/api/audit" else "read"
+        if path in ("/api/me", "/api/health"):
+            return None                        # any signed-in user
+        if path.startswith("/api/hub/"):
+            return "hub-read"
+        return "audit" if path.startswith("/api/audit") else "read"
+    if path == "/api/hub/trace":
+        return "report"
+    if path.startswith("/api/hub/worker/"):
+        return "work"
+    if path in ("/api/hub/chat", "/api/hub/jobs", "/api/hub/runs", "/api/hub/requeue-dead") \
+            or re.match(r"^/api/hub/jobs/[\w-]+/(priority|cancel|requeue)$", path):
+        return "submit"
     if path == "/api/claim" or re.match(r"^/api/tasks/[\w-]+/(heartbeat|complete|fail|checkpoint)$",
                                         path):
         return "work"
