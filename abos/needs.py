@@ -286,8 +286,8 @@ class Needs:
     def override(self, item_id, actor, reason, request_id, job_hash, run):
         """Run an unknown-outcome job again, at most once per item. `run` puts it
         back in the queue and returns False if it could not. The claim is
-        committed first, so a crash in between leaves the item closed to further
-        overrides instead of running it twice."""
+        committed first, so a crash in between leaves the item closed until
+        `reconcile` learns from the queue what happened."""
         reason = self.ledger.clean(_text(reason, "reason", 1000, True))
         request_id = _text(request_id, "request_id", 120, True)
         job_hash = _text(job_hash, "job_hash", 64, True)
@@ -315,10 +315,20 @@ class Needs:
                         (request_id, item_id, request, "started", actor, reason, self.clock()))
             self._log(con, item, "decision.override_started", actor, job_hash=job_hash, **extra)
         ran = run(item)
+        item = self._settle(item_id, ran, actor, dict(extra, job_hash=job_hash))
+        if not ran:
+            raise Conflict("The queue refused: the job changed or cannot run. Reload.")
+        return self._view(item, duplicate=False)
+
+    def _settle(self, item_id, ran, actor, extra):
+        """Record how a started override ended. Does nothing if already recorded."""
         with self.db.tx() as con:
             item = self._load(con, item_id)
-            con.execute("UPDATE overrides SET status=? WHERE request_id=?",
-                        ("done" if ran else "failed", request_id))
+            first = con.execute(
+                "UPDATE overrides SET status=? WHERE request_id=? AND status='started'",
+                ("done" if ran else "failed", extra["request_id"])).rowcount
+            if not first:
+                return item
             if ran:
                 changes = {"state": "answered", "decided_by": actor,
                            "decided_at": self.clock(), "updated": self.clock()}
@@ -327,12 +337,31 @@ class Needs:
                             % ",".join(c + "=?" for c in changes),
                             list(changes.values()) + [item_id])
             self._log(con, item, "decision.override" if ran else "decision.override_failed",
-                      actor, job_hash=job_hash, **extra)
+                      actor, **extra)
         self.audit("needs.override" if ran else "needs.override_failed", item=item["id"],
-                   task=item["job_id"], agent=item["agent"], by=actor, **extra)
-        if not ran:
-            raise Conflict("The queue refused: the job changed or cannot run. Reload.")
-        return self._view(item, duplicate=False)
+                   task=item["job_id"], agent=item["agent"], by=actor,
+                   **{k: v for k, v in extra.items() if k != "job_hash"})
+        return item
+
+    def reconcile(self, outcome):
+        """Settle overrides that were interrupted. `outcome(item, request_id)` asks
+        the queue: True it ran, False it did not and now cannot, None cannot tell.
+        Returns how many are still unsettled. Call only while no override is running."""
+        unsettled = 0
+        for row in self.db.rows("SELECT * FROM overrides WHERE status='started'"):
+            try:
+                with self.db.tx() as con:
+                    item = self._load(con, row["item_id"])
+                ran = outcome(item, row["request_id"])
+                if ran is None:
+                    unsettled += 1
+                    continue
+                self._settle(item["id"], ran, row["actor"],
+                             {"reason": row["reason"], "request_id": row["request_id"],
+                              "recovered": True})
+            except Exception:       # stays closed: better than running it twice
+                unsettled += 1
+        return unsettled
 
     def overridden(self, item_id):
         return bool(self.db.rows(

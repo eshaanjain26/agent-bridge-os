@@ -43,6 +43,8 @@ CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(agent, status, priority DESC, crea
 CREATE TABLE IF NOT EXISTS starts(agent TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS cooldown(agent TEXT PRIMARY KEY, until REAL);
 CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, result TEXT, created_at REAL);
+CREATE TABLE IF NOT EXISTS override_marks(
+  request_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, applied INTEGER NOT NULL, at REAL NOT NULL);
 """
 
 
@@ -550,12 +552,32 @@ class Queue:
         finally:
             con.close()
 
-    def requeue(self, job_id, override=None):
+    def _mark(self, con, request_id):
+        return con.execute("SELECT applied FROM override_marks WHERE request_id=?",
+                           (request_id,)).fetchone()
+
+    def settle_override(self, request_id, job_id):
+        """Did that override requeue the job? If not, it is now barred from doing so.
+        None when the job is gone, so nothing can be shown either way."""
+        with self._tx() as con:
+            mark = self._mark(con, request_id)
+            if mark:
+                return bool(mark["applied"])
+            if not con.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
+                return None
+            con.execute("INSERT INTO override_marks VALUES(?,?,0,?)",
+                        (request_id, job_id, self.clock()))
+            return False
+
+    def requeue(self, job_id, override=None, request_id=None):
         """Revive a dead job, plus anything that died only because of it.
 
         A job with an unknown outcome is refused unless `override` is the
-        state_hash of the job as it is now. A cancelled one is always refused."""
+        state_hash of the job as it is now. A cancelled one is always refused.
+        `request_id` is recorded in the same transaction, see settle_override."""
         with self._tx() as con:
+            if request_id and self._mark(con, request_id):
+                return False
             row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
             if not row:
                 return False
@@ -574,6 +596,9 @@ class Queue:
                 "not_before=0,finished_at=NULL WHERE id=? AND status='dead'", (job_id,))
             if not cur.rowcount:
                 return False
+            if request_id:
+                con.execute("INSERT INTO override_marks VALUES(?,?,1,?)",
+                            (request_id, job_id, self.clock()))
             stack = [job_id]
             while stack:
                 reason = "dependency_failed: %s" % stack.pop()

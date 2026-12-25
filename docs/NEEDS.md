@@ -72,8 +72,12 @@ POST /api/needs/<id>/override   {"confirm": true, "reason": "...",
   `needs.override` or `needs.override_failed`.
 - A dismissed item and a cancelled job can never be overridden. Queue the work
   again as a new task if you want it.
-- If the server dies between the two ledger events, the item stays closed to
-  further overrides. Check the queue to see whether the job was put back.
+- The queue saves the request id in the same write as the requeue. If the server
+  dies between the two ledger events, the next inbox read or override asks the queue
+  what happened. If it was requeued, the override is recorded. If not, that request
+  id is barred from ever requeueing and the item opens again, needing a new
+  confirmation. Either event carries `recovered: true`. If the job cannot be read or
+  is gone, the item stays closed.
 
 ## API for agents
 

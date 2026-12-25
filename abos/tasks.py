@@ -269,6 +269,20 @@ class Tasks:
             self.store.audit("task.requeued", task=task_id, agent=task["agent"])
             return True
 
+    def settle_override(self, task_id, request_id):
+        """Did that override requeue the task? If not, it is now barred from doing so.
+        None when the task is gone."""
+        with self.store.lock:
+            tasks = self.store.tasks()
+            task = tasks.get(task_id)
+            if not task:
+                return None
+            seen = task.setdefault("override_requests", {})
+            if request_id not in seen:
+                seen[request_id] = False
+                self.store.save_tasks(tasks)
+            return seen[request_id]
+
     def _unknown(self, task, why):
         task["outcome_unknown"] = True
         _event(task, "unknown", task["agent"], why + "; it may already have acted")

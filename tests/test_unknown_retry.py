@@ -211,13 +211,12 @@ class OverrideTest(Unknown):
         self.assertNotIn("decision.override", types)
         self.assertEqual(self.override(item, request_id="req-2")[0], 200)
 
-    def test_interrupted_override_stays_closed(self):
+    def test_interrupted_override_cannot_be_resent(self):
         job_id = self.dead_job(retry_safe=False)
         item = self.item(job_id)
         with mock.patch.object(self.hub.queue, "requeue", side_effect=OSError()):
             self.assertEqual(self.override(item)[0], 500)
-        for request_id in ("req-1", "req-2"):
-            self.assertEqual(self.override(item, request_id=request_id)[0], 409)
+        self.assertEqual(self.override(item)[0], 409)     # settled as not run, request spent
         self.assertEqual(self.status(job_id), "dead")
 
     def test_who_may_override(self):

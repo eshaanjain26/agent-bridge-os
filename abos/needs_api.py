@@ -131,10 +131,23 @@ class Inbox:
                                    "Daily token budget is used up. %d task(s) waiting." % waiting))
         return found, True
 
+    def _outcome(self, item, request_id):
+        if item["source"] == "tasks":
+            return self.tasks.settle_override(item["job_id"], request_id)
+        return self.engine.queue.settle_override(request_id, item["job_id"])
+
     def refresh(self):
         """Returns the sources that could not be read. Their items are left as they are."""
         problems = []
         with self.lock:
+            # first, so a requeue that did happen is not filed as superseded
+            try:
+                if self.needs.reconcile(self._outcome):
+                    problems.append("An interrupted override could not be checked against the "
+                                    "queue. It stays closed.")
+            except Exception as error:
+                problems.append("Could not check interrupted overrides (%s)."
+                                % type(error).__name__)
             try:
                 self.void_ended()
             except Exception as error:
@@ -300,13 +313,15 @@ class Inbox:
             if not job or item["source"] != "hub" \
                     or item["source_key"] != "dead:%s:%s" % (job["id"], job["finished_at"]):
                 return False
-            if not self.engine.queue.requeue(job["id"], override=job_hash):
+            if not self.engine.queue.requeue(job["id"], override=job_hash,
+                                             request_id=request_id):
                 return False
             self.engine.trace.event(job["agent"], "requeue", "", "override by " + actor, job["id"],
                                     meta(job).get("run_id"))
             self.engine.wake.set()
             return True
 
+        self.needs.reconcile(self._outcome)        # the caller holds self.lock
         return self.needs.override(item_id, actor, body.get("reason"), body.get("request_id"),
                                    job_hash, run)
 
