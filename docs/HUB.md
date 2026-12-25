@@ -142,3 +142,10 @@ Give each person their own token with `python3 -m abos users add <name> member` 
 user must be an `admin`). A member sees only their own chats, tasks, team runs, usage and
 reports, on the Monitor, Chat, Team, Queue and Activity pages. Agents are set up by an admin
 and shared, so a provider's free limit and any paid key are shared too.
+
+## Limits, credit and long queues
+
+The queue is on disk and has no depth limit. When a provider says an account is out of
+allowance or credit, the hub rests that agent until the reset time it names (30 minutes if it
+names none). Jobs that have not started move to the agent's `fallbacks`; with none configured
+they wait. Short rate limits wait and do not move work.

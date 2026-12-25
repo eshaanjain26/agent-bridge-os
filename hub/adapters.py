@@ -6,22 +6,55 @@ deadline. Failures are classified so the engine knows what to do next.
 """
 import json
 import os
+import re
 import signal
 import subprocess
 import tempfile
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 IDLE_TIMEOUT = 90           # seconds of silence before a stream counts as stalled
 MAX_OUTPUT = 400_000        # characters
 MAX_TOKENS = 8192           # required by the Anthropic API
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+# The account is out of allowance or credit: waiting seconds will not help.
+EXHAUSTED = re.compile(
+    r"insufficient[_ ](?:quota|credits?|balance|funds)|credit balance is too low|payment required|"
+    r"out of credits|you['\u2019]ve hit your [\w\- ]{0,20}limit|usage limit (?:reached|exceeded)|"
+    r"quota (?:exceeded|exhausted)|exceeded your current quota", re.I)
+RESETS = re.compile(r"resets (\d{1,2})(?::(\d\d))?\s*([ap]m)\s*\(([\w/+\-]+)\)", re.I)
+EXHAUSTED_WAIT_S = 1800     # when the provider gives no reset time
+
+
+def reset_delay(text, now=None):
+    """Seconds until a named reset time such as "resets 7:50am (Europe/Paris)", or None."""
+    found = RESETS.search(text)
+    if not found:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        now = now or time.time()
+        here = datetime.fromtimestamp(now, timezone.utc).astimezone(ZoneInfo(found.group(4)))
+        hour = int(found.group(1)) % 12 + (12 if found.group(3).lower() == "pm" else 0)
+        target = here.replace(hour=hour, minute=int(found.group(2) or 0), second=0, microsecond=0)
+    except Exception:       # unknown zone, impossible time or no zone data
+        return None
+    if target <= here:
+        target += timedelta(days=1)
+    return int(target.timestamp() - now) + 30
+
+
+def exhausted(detail, retry_after=None):
+    return AgentError("exhausted", detail,
+                      reset_delay(detail) or retry_after or EXHAUSTED_WAIT_S)
 
 
 class AgentError(Exception):
-    """kind: rate_limited, unavailable (provider down), fatal (needs a person),
+    """kind: rate_limited, exhausted (out of allowance or credit), unavailable
+    (provider down), fatal (needs a person),
     failed (this attempt), aborted (lease lost, cancelled or shutting down)."""
 
     def __init__(self, kind, detail, retry_after=None):
@@ -210,6 +243,9 @@ def _cli(agent, prompt, deadline, abort, cwd, on_event, on_text):
         if proc.returncode == 75:
             raise AgentError("rate_limited", "exit 75")
         if proc.returncode != 0:
+            said = read("err", 800) + "\n" + text[:600]
+            if EXHAUSTED.search(said):
+                raise exhausted(said.strip())
             raise AgentError("failed", "exit %s: %s" % (proc.returncode, read("err", 800) or text[-800:]))
         if not text:
             raise AgentError("failed", "empty output")
@@ -259,6 +295,8 @@ def _retry_after(headers):
 
 
 def classify(status, detail, retry_after=None):
+    if status == 402 or (status in (400, 403, 429) and EXHAUSTED.search(detail)):
+        return exhausted("HTTP %d %s" % (status, detail), retry_after)
     if status == 429:
         return AgentError("rate_limited", "HTTP 429 %s" % detail, retry_after)
     if status in (408, 409, 425) or status >= 500:
