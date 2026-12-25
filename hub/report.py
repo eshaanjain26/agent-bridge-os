@@ -57,12 +57,18 @@ def deliver(event, url, token, spool=SPOOL):
             waiting = handle.read().splitlines()
     except OSError:
         waiting = []
-    events = []
-    for line in waiting[:BATCH - 1]:
+    events, rest = [], []
+    for line in waiting:
         try:
-            events.append(json.loads(line))
-        except ValueError:
+            old = json.loads(line)
+            # a worker token speaks for one agent, and the hub refuses a mixed batch
+            other = bool(token) and old.get("agent") != event["agent"]
+        except (ValueError, AttributeError):
             continue
+        if other or len(events) >= BATCH - 1:
+            rest.append(line)
+        else:
+            events.append(old)
     events.append(event)
     try:
         send(events, url, token)
@@ -73,7 +79,6 @@ def deliver(event, url, token, spool=SPOOL):
     except (OSError, ValueError):
         keep(event, spool)
     else:
-        rest = waiting[BATCH - 1:]
         if waiting:
             if rest:
                 with open(spool, "w", encoding="utf-8") as handle:

@@ -58,7 +58,16 @@ class Base(unittest.TestCase):
             users.add("root", "admin")
         return users.add(name, role, "claude" if role == "worker" else None)
 
+    def seed_job(self):
+        """A real queued hub job with the fixed id "job-1". Requests need one."""
+        if not self.hub.queue.get("job-1"):
+            made = self.hub.queue.submit({"agent": "seed", "title": "seed"})
+            with self.hub.queue._tx() as con:
+                con.execute("UPDATE jobs SET id='job-1' WHERE id=?", (made,))
+
     def ask(self, token=None, key="k1", kind="approval", **extra):
+        if extra.get("job_id", "job-1") == "job-1":
+            self.seed_job()
         body = dict({"kind": kind, "job_id": "job-1", "agent": "claude", "title": "Go?",
                      "action": ACTION, "idempotency_key": key}, **extra)
         return self.call("/api/needs", body, token)

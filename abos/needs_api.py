@@ -44,10 +44,16 @@ class Inbox:
         # an item between a retry and the record of it
         self.lock = threading.RLock()
 
+    def _exists(self, job_id):
+        return bool(self.engine.queue.get(job_id) or job_id in self.tasks.store.tasks())
+
     def _ended(self, job_id):
-        """The job succeeded, failed or was cancelled, so nothing it asked for may run."""
+        """The job succeeded, failed, was cancelled or does not exist, so nothing it
+        asked for may run."""
         job = self.engine.queue.get(job_id)
         task = self.tasks.store.tasks().get(job_id)
+        if not job and not task:
+            return True
         return bool(job and job["status"] in ("done", "dead")
                     or task and task["status"] in ("done", "aborted", "failed"))
 
@@ -293,6 +299,8 @@ class Inbox:
             job_id = body.get("job_id")
             if not isinstance(job_id, str) or not re.match(r"^[\w.:-]{1,80}$", job_id):
                 raise NeedsError("job_id is required.")
+            if not self._exists(job_id):
+                raise NeedsError("Unknown job.")
             common = (job_id, body.get("agent"), body.get("title"))
             extra = {"detail": body.get("detail", ""), "expires_in": body.get("expires_in"),
                      "actor": who}

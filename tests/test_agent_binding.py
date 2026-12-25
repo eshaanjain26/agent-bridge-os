@@ -17,6 +17,7 @@ class BindingBase(unittest.TestCase):
     tearDown = test_needs_api.Base.tearDown
     call = test_needs_api.Base.call
     ask = test_needs_api.Base.ask
+    seed_job = test_needs_api.Base.seed_job
 
     def bound(self, name, agent=None, role="worker"):
         users = rbac.Users(self.tmp.name)

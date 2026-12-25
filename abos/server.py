@@ -379,6 +379,11 @@ class Handler(BaseHTTPRequestHandler):
                 job = self.server.hub.queue.get(str(body.get("id")))
                 if job:
                     self._only_as(job["agent"])
+            elif path == hub_api.PREFIX + "trace":
+                events = body.get("events", [body])
+                for event in events if isinstance(events, list) else []:
+                    if isinstance(event, dict):
+                        self._only_as(event.get("agent"))
             status, reply = hub_api.post(self.server.hub, path, body, self.actor, self._viewer())
             route = path[len(hub_api.PREFIX):]
             if route != "trace" and not route.startswith("worker/"):
