@@ -54,6 +54,14 @@ def _dumps(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def outcome_unknown(job):
+    """True for a dead job that is not safe to rerun and may already have acted.
+    `started_at` is used, not `attempts`: a yield gives the attempt back."""
+    return job["status"] == "dead" and (
+        (job["reason"] or "").startswith("not_retry_safe")
+        or (not job["retry_safe"] and job["started_at"] is not None))
+
+
 class Queue:
     def __init__(self, path, limits=None, clock=time.time):
         self.path = Path(path).expanduser()
@@ -526,11 +534,28 @@ class Queue:
 
     # ---- DLQ / inspection ---------------------------------------------
 
-    def requeue(self, job_id):
-        """Revive a dead job, plus anything that died only because of it."""
+    def state_hash(self, job):
+        """What a person saw when they confirmed an override. `job` is from get()."""
+        return hashlib.sha256(_dumps([job[k] for k in (
+            "id", "agent", "title", "payload", "context", "after_ids", "retry_safe",
+            "attempts", "reason", "started_at", "finished_at")]).encode()).hexdigest()
+
+    def requeue(self, job_id, override=None):
+        """Revive a dead job, plus anything that died only because of it.
+
+        A job with an unknown outcome is refused unless `override` is the
+        state_hash of the job as it is now. A cancelled one is always refused."""
         with self._tx() as con:
-            job = con.execute("SELECT after_ids FROM jobs WHERE id=?", (job_id,)).fetchone()
-            for dep in json.loads(job["after_ids"]) if job else []:
+            row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not row:
+                return False
+            job = self._public(row)
+            if outcome_unknown(job):
+                if job["reason"] == "canceled" or override != self.state_hash(job):
+                    return False
+            elif override is not None:
+                return False
+            for dep in job["after_ids"]:
                 if con.execute("SELECT 1 FROM jobs WHERE id=? AND status='dead'",
                                (dep,)).fetchone():
                     return False    # requeue the failed dependency instead

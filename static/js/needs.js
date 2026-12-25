@@ -4,7 +4,7 @@ import { mergeEvents, newest } from './merge.js';
 
 const KIND = { unknown_outcome: 'Unknown outcome', approval: 'Approval', question: 'Question',
   dead_letter: 'Failed job', quota_block: 'Blocked' };
-const SIGNED_IN_ONLY = ['approve', 'answer', 'retry'];
+const SIGNED_IN_ONLY = ['approve', 'answer', 'retry', 'override'];
 
 let inbox = null;          // the newest snapshot shown
 const logs = new Map();    // job id -> ledger events seen so far
@@ -19,6 +19,36 @@ const send = (item, decision, body, done) => act(async () => {
   await refresh();
   notice(done);
 });
+
+// One id per item per tab, so a double submit or a resend is the same request.
+const requestIds = new Map();
+
+function override(item) {
+  if (!requestIds.has(item.id)) requestIds.set(item.id, 'ui-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+  const why = el('textarea', { id: 'why-' + item.id, rows: 2, maxlength: 1000, required: true });
+  const sure = el('input', { type: 'checkbox', id: 'sure-' + item.id, required: true });
+  return el('details', { 'data-id': 'override-' + item.id },
+    el('summary', {}, 'Run it again anyway'),
+    el('p', { class: 'warn-text' }, 'This job may already have acted. Running it again can repeat that.'),
+    item.job_prompt ? el('pre', { class: 'wrap' }, visible(item.job_prompt)) : null,
+    el('form', { onsubmit: act(async () => {
+      try {
+        await api('/api/needs/' + item.id + '/override', { confirm: sure.checked, reason: why.value,
+          request_id: requestIds.get(item.id), job_hash: item.job_hash });
+      } catch (e) {
+        requestIds.delete(item.id);
+        why.value = '';
+        await refresh();
+        throw e;
+      }
+      why.value = '';
+      await refresh();
+      notice('Put back in the queue. Your reason is on record.');
+    }) },
+      el('label', { for: 'why-' + item.id }, 'Why is it safe to run again?'), why,
+      el('label', { for: 'sure-' + item.id }, sure, ' I checked what happened and want it to run again'),
+      el('div', { class: 'row' }, el('button', { class: 'danger', id: 'override-' + item.id }, 'Run again'))));
+}
 
 function buttons(item, data) {
   const allowed = item.actions.filter((a) => data.may_decide && (data.signed_in || !SIGNED_IN_ONLY.includes(a)));
@@ -49,6 +79,7 @@ function buttons(item, data) {
       item.source === 'api' ? 'Cancelled. It will not run.' : 'Dismissed. The job itself is unchanged.')));
   }
   if (row.length) out.push(el('div', { class: 'row' }, row));
+  if (allowed.includes('override')) out.push(override(item));
   return out;
 }
 

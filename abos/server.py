@@ -237,6 +237,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": str(error)})
         except TaskError as error:
             self._send(409, {"error": str(error)})
+        except hub_api.Blocked as error:
+            self._send(409, {"error": str(error)})
         except hub_api.NotFound as error:
             self._send(404, {"error": str(error)})
         except HubError as error:

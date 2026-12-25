@@ -1,14 +1,15 @@
 """Routes under /api/needs and /api/ledger, and what feeds them.
 
 The server applies its host, origin, header and role guards before calling in.
-On top of those, anything that lets work happen (answer, approve, retry) needs
-a signed-in person, even on a loopback install with no users or token.
+On top of those, anything that lets work happen (answer, approve, retry,
+override) needs a signed-in person, even on a loopback install with no users or token.
 """
 import re
 import threading
 import time
 from urllib.parse import parse_qs
 
+from bridgeq.queue import outcome_unknown
 from hub import api as hub_api
 from hub.engine import meta
 
@@ -58,9 +59,7 @@ class Inbox:
             reason = job["reason"] or ""
             if reason == "canceled":
                 continue
-            unknown = reason.startswith("not_retry_safe") or (
-                not job["retry_safe"] and job["attempts"] > 0
-                and not reason.startswith("dependency_failed"))
+            unknown = outcome_unknown(job)
             found.append(_item(
                 "unknown_outcome" if unknown else "dead_letter",
                 "dead:%s:%s" % (job["id"], job["finished_at"]), job["id"], job["agent"],
@@ -130,6 +129,28 @@ class Inbox:
 
     # ---- reading ------------------------------------------------------
 
+    def _overridable(self, item):
+        """The dead job behind an unknown-outcome item, if it may still be run again."""
+        if item["kind"] != "unknown_outcome" or item["source"] != "hub" \
+                or item["state"] not in ("pending", "answered"):
+            return None
+        job = self.engine.queue.get(item["job_id"])
+        if not job or job["reason"] == "canceled" or not outcome_unknown(job) \
+                or item["source_key"] != "dead:%s:%s" % (job["id"], job["finished_at"]) \
+                or self.needs.overridden(item["id"]):
+            return None
+        return job
+
+    def _decorate(self, item):
+        item["actions"] = self._actions(item)
+        job = self._overridable(item)
+        if job:
+            payload = job["payload"] if isinstance(job["payload"], dict) else {}
+            item["actions"].append("override")
+            item["job_hash"] = self.engine.queue.state_hash(job)
+            item["job_prompt"] = self.ledger.clean(str(payload.get("prompt") or ""))[:4000]
+        return item
+
     def _actions(self, item):
         """What the person can really do with this item here."""
         if item["state"] != "pending":
@@ -153,15 +174,13 @@ class Inbox:
             head = self.ledger.head()       # lets the page ignore an older reply
             waiting, closed = self.needs.list()
             for item in waiting + closed:
-                item["actions"] = self._actions(item)
+                self._decorate(item)
             return {"waiting": waiting, "closed": closed, "problems": problems, "head": head,
                     "signed_in": bool(actor), "may_decide": role in ("operator", "admin"),
                     "not_wired": sorted(NOT_WIRED)}
         match = re.match(r"^/api/needs/([\w-]+)$", path)
         if match:
-            item = self.needs.get(match.group(1))
-            item["actions"] = self._actions(item)
-            return item
+            return self._decorate(self.needs.get(match.group(1)))
         raise NeedsError("Not found.")
 
     def transcript(self, job_id, after="0"):
@@ -219,7 +238,7 @@ class Inbox:
                                              body.get("action"), who)
         if decision in NOT_WIRED:
             raise NotWired(NOT_WIRED[decision])
-        if decision in ("answer", "approve", "retry") and not actor:
+        if decision in ("answer", "approve", "retry", "override") and not actor:
             raise Forbidden("This needs a sign-in. Set ABOS_TOKEN or add a user, then try again.")
         with self.lock:
             if decision == "approve" and self.needs.get(item_id)["requested_by"] == actor:
@@ -227,8 +246,30 @@ class Inbox:
                                 "Give the agent its own worker user.")
             if decision == "retry":
                 return 200, self._retry(item_id, actor)
+            if decision == "override":
+                return 200, self._override(item_id, body, actor)
             return 200, self.needs.decide(item_id, decision, who, body.get("answer"),
                                           body.get("action_hash"))
+
+    def _override(self, item_id, body, actor):
+        if body.get("confirm") is not True:
+            raise NeedsError("Confirm that you want this to run again.")
+        job_hash = body.get("job_hash")
+
+        def run(item):
+            job = self.engine.queue.get(item["job_id"])
+            if not job or item["source"] != "hub" \
+                    or item["source_key"] != "dead:%s:%s" % (job["id"], job["finished_at"]):
+                return False
+            if not self.engine.queue.requeue(job["id"], override=job_hash):
+                return False
+            self.engine.trace.event(job["agent"], "requeue", "", "override by " + actor, job["id"],
+                                    meta(job).get("run_id"))
+            self.engine.wake.set()
+            return True
+
+        return self.needs.override(item_id, actor, body.get("reason"), body.get("request_id"),
+                                   job_hash, run)
 
     def _retry(self, item_id, actor):
         item = self.needs.get(item_id)

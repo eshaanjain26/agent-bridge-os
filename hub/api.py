@@ -3,6 +3,8 @@ import re
 import shutil
 from urllib.parse import parse_qs
 
+from bridgeq.queue import outcome_unknown
+
 from . import adapters, prompts
 from .config import PRESETS, ConfigError
 from .engine import HubError, meta
@@ -15,6 +17,10 @@ STATES = ("queued", "leased", "waiting", "done", "dead")
 
 class NotFound(HubError):
     pass
+
+
+class Blocked(HubError):
+    """Refused because the job may already have acted."""
 
 
 def _int(args, name, default):
@@ -32,6 +38,7 @@ def view(engine, job, full=False):
                                "finished_at", "parent_id", "lane")}
     out.update(kind=hub.get("kind", "task"), run_id=hub.get("run_id"),
                thread=hub.get("thread"), retry_safe=bool(job["retry_safe"]),
+               outcome_unknown=outcome_unknown(job),
                waiting_until=job["not_before"] or None, partial=engine.partial.get(job["id"]))
     out["title"] = engine.clean(out["title"] or "")
     if full:
@@ -293,7 +300,8 @@ def post(engine, path, body, actor="", viewer=None):
                if j["reason"] != "canceled"]
         count = sum(engine.queue.requeue(i) for i in reversed(ids))
         engine.wake.set()
-        return 200, {"requeued": count}
+        blocked = sum(outcome_unknown(j) for j in map(engine.queue.get, ids))
+        return 200, {"requeued": count, "blocked": blocked}
     match = re.match(r"^jobs/([\w-]+)/(priority|cancel|requeue)$", route)
     if match:
         job_id, action = match.groups()
@@ -308,6 +316,9 @@ def post(engine, path, body, actor="", viewer=None):
             done = engine.queue.cancel(job_id)
         else:
             done = engine.queue.requeue(job_id)
+            if not done and outcome_unknown(engine.queue.get(job_id)):
+                raise Blocked("The outcome of this job is unknown: it may already have acted. "
+                              "Retry is off. Check what happened, then see Needs you.")
         if not done:
             raise HubError("That job cannot be changed now.")
         job = engine.queue.get(job_id)

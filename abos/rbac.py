@@ -114,7 +114,7 @@ def permission_for(method, path):
         return "audit" if path.startswith("/api/audit") else "read"
     if path in ("/api/needs", "/api/ledger") or re.match(r"^/api/needs/[\w-]+/authorize$", path):
         return "work"
-    if re.match(r"^/api/needs/[\w-]+/(answer|approve|deny|cancel|retry|reassign|pause)$", path):
+    if re.match(r"^/api/needs/[\w-]+/(answer|approve|deny|cancel|retry|override|reassign|pause)$", path):
         return "approve"
     if path == "/api/hub/trace":
         return "report"

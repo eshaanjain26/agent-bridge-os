@@ -7,6 +7,9 @@
 - Append-only job event ledger and single-use approvals bound to the exact action.
 - New `approve` permission for admin and operator. Approving, answering and retrying from
   the inbox need a sign-in.
+- Behaviour change: a dead job that is not retry safe and had started can no longer be
+  requeued by Retry, Retry all failed or `bridgeq requeue`. It needs a confirmed
+  override from the inbox, once, with a reason. `requeue-dead` now also returns `blocked`.
 
 ## Unreleased
 

@@ -41,7 +41,7 @@ A JSON list. Only `agent` is required.
 | Backpressure | A full queue rejects the whole batch (CLI exit 75). |
 | Sub-agents | Needs `allow_spawn`. Depth 2, 8 children, one round. Reply `{"result": null, "spawn": [...]}`. |
 | Cache | Opt-in with `cache: true`. Never for jobs with dependencies, spawning or `retry_safe: false`. |
-| Dead letter | `dead` jobs keep a reason. `requeue` revives them and their dependents. |
+| Dead letter | `dead` jobs keep a reason. `requeue` revives them and their dependents. It refuses one that may already have acted (not retry safe and started), see `docs/NEEDS.md`. |
 
 ## Side effects
 

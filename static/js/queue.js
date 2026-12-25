@@ -1,5 +1,5 @@
 // The queue: what is waiting, running and failed, and what to do about it.
-import { api, act, el, header, panel, table, empty, pill, number, refresh, when } from './core.js';
+import { api, act, el, header, panel, table, empty, pill, number, count, notice, refresh, when } from './core.js';
 import { events, attempts } from './trail.js';
 
 const STATES = ['all', 'queued', 'leased', 'waiting', 'done', 'dead'];
@@ -10,7 +10,11 @@ const action = (job, name, label, body) => el('button', { type: 'button', id: na
   onclick: act(async () => { await api('/api/hub/jobs/' + job.id + '/' + name, body || {}); await refresh(); }) }, label);
 
 function controls(job) {
-  if (job.status === 'dead') return action(job, 'requeue', 'Retry');
+  if (job.status === 'dead') {
+    return job.outcome_unknown
+      ? el('a', { href: '/needs', title: 'It may already have acted, so Retry is off.' }, 'Outcome unknown: check it')
+      : action(job, 'requeue', 'Retry');
+  }
   if (job.status === 'done') return '';
   const move = (step, label, hint) => el('button', { type: 'button', 'aria-label': hint, title: hint,
     id: 'p' + step + '-' + job.id,
@@ -64,7 +68,9 @@ export async function queue() {
   return [
     header('Queue', 'Higher priority runs first. Failed tasks stay here until you retry them.',
       c.dead ? el('button', { type: 'button', onclick: act(async () => {
-        await api('/api/hub/requeue-dead', {}); await refresh();
+        const done = await api('/api/hub/requeue-dead', {}); await refresh();
+        notice(count(done.requeued, 'tasks') + ' put back in the queue.' + (done.blocked
+          ? ' ' + count(done.blocked, 'tasks') + ' left alone: outcome unknown, see Needs you.' : ''));
       }) }, 'Retry all failed') : null),
     state.agents.length ? newTask(state.agents)
       : empty('No agents yet', 'Add one on the Team page first.'),

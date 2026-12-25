@@ -35,6 +35,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS items_idem ON items(agent, idem_key);
 CREATE INDEX IF NOT EXISTS items_state ON items(state, priority);
 CREATE INDEX IF NOT EXISTS items_source ON items(source, source_key);
 CREATE TABLE IF NOT EXISTS synced(source TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS overrides(
+  request_id TEXT PRIMARY KEY, item_id TEXT NOT NULL, request_hash TEXT NOT NULL,
+  status TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL, created REAL NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS overrides_once ON overrides(item_id) WHERE status!='failed';
 """
 
 
@@ -276,6 +280,63 @@ class Needs:
         if reason:
             raise Refused(reason)
         return self._view(item)
+
+    # ---- running an unknown outcome again -----------------------------
+
+    def override(self, item_id, actor, reason, request_id, job_hash, run):
+        """Run an unknown-outcome job again, at most once per item. `run` puts it
+        back in the queue and returns False if it could not. The claim is
+        committed first, so a crash in between leaves the item closed to further
+        overrides instead of running it twice."""
+        reason = self.ledger.clean(_text(reason, "reason", 1000, True))
+        request_id = _text(request_id, "request_id", 120, True)
+        job_hash = _text(job_hash, "job_hash", 64, True)
+        request = digest([item_id, actor, reason, job_hash])
+        extra = {"reason": reason, "request_id": request_id}
+        with self.db.tx() as con:
+            self._expire(con)
+            item = self._load(con, item_id)
+            old = con.execute("SELECT * FROM overrides WHERE request_id=?",
+                              (request_id,)).fetchone()
+            if old:
+                if old["request_hash"] != request:
+                    raise Conflict("That request id was used for a different override.")
+                if old["status"] == "done":
+                    return self._view(item, duplicate=True)
+                if old["status"] == "failed":
+                    raise Conflict("That override was refused. Reload before trying again.")
+            if con.execute("SELECT 1 FROM overrides WHERE item_id=? AND status!='failed'",
+                           (item_id,)).fetchone():
+                raise Conflict("An override was already used or interrupted for this item. "
+                               "Check the queue.")
+            if item["kind"] != "unknown_outcome" or item["state"] not in ("pending", "answered"):
+                raise Conflict("Only an open unknown outcome can be run again.")
+            con.execute("INSERT INTO overrides VALUES(?,?,?,?,?,?,?)",
+                        (request_id, item_id, request, "started", actor, reason, self.clock()))
+            self._log(con, item, "decision.override_started", actor, job_hash=job_hash, **extra)
+        ran = run(item)
+        with self.db.tx() as con:
+            item = self._load(con, item_id)
+            con.execute("UPDATE overrides SET status=? WHERE request_id=?",
+                        ("done" if ran else "failed", request_id))
+            if ran:
+                changes = {"state": "answered", "decided_by": actor,
+                           "decided_at": self.clock(), "updated": self.clock()}
+                item.update(changes)
+                con.execute("UPDATE items SET %s WHERE id=?"
+                            % ",".join(c + "=?" for c in changes),
+                            list(changes.values()) + [item_id])
+            self._log(con, item, "decision.override" if ran else "decision.override_failed",
+                      actor, job_hash=job_hash, **extra)
+        self.audit("needs.override" if ran else "needs.override_failed", item=item["id"],
+                   task=item["job_id"], agent=item["agent"], by=actor, **extra)
+        if not ran:
+            raise Conflict("The queue refused: the job changed or cannot run. Reload.")
+        return self._view(item, duplicate=False)
+
+    def overridden(self, item_id):
+        return bool(self.db.rows(
+            "SELECT 1 FROM overrides WHERE item_id=? AND status!='failed'", item_id))
 
     # ---- items derived from queue and task state ----------------------
 

@@ -10,7 +10,7 @@ Most urgent first:
 
 | Kind | Where it comes from | What you can do |
 | --- | --- | --- |
-| Unknown outcome | A hub job that died and is not safe to rerun | Record what you found, dismiss |
+| Unknown outcome | A hub job that died and is not safe to rerun | Record what you found, run it again with an override, dismiss |
 | Approval | An agent asks over the API | Approve, deny, cancel, revoke before use |
 | Question | An agent asks over the API | Answer, cancel |
 | Failed job | Dead hub jobs, failed tasks | Retry, dismiss |
@@ -31,6 +31,34 @@ agent has to fetch its item and, for an approval, call `authorize` before acting
   `worker` user.
 - `worker` users can ask, authorize and write ledger events. They cannot decide.
   `member` users see none of this.
+
+## Unknown outcomes and the override
+
+A dead job has an unknown outcome if it is not retry safe and was started at least
+once. The queue itself refuses to requeue it, so the Queue page's Retry (409),
+Retry all failed (counted as `blocked`), the inbox's Retry and `bridgeq requeue`
+all leave it alone. Known failures retry as before.
+
+The only way to run it again:
+
+```
+GET  /api/needs/<id>            gives job_hash while an override is possible
+POST /api/needs/<id>/override   {"confirm": true, "reason": "...",
+                                 "request_id": "...", "job_hash": "..."}
+```
+
+- Needs a signed-in admin or operator. `reason` and `request_id` are required.
+- `job_hash` covers the job's agent, title, payload, context and failure. If any
+  changed, or it failed again since the page was loaded, the answer is 409.
+- One override per item. Sending the same request again returns `duplicate: true`
+  and runs nothing. A new failure makes a new item.
+- The ledger gets `decision.override_started`, then `decision.override` or
+  `decision.override_failed`, with actor, reason and request id. The audit log gets
+  `needs.override` or `needs.override_failed`.
+- A dismissed item and a cancelled job can never be overridden. Queue the work
+  again as a new task if you want it.
+- If the server dies between the two ledger events, the item stays closed to
+  further overrides. Check the queue to see whether the job was put back.
 
 ## API for agents
 
@@ -79,8 +107,9 @@ Writes need the `X-ABOS: 1` header, like the rest of the API.
 - The hash chain detects edits, not someone who can rewrite the whole file.
 - Any `worker` token can act as any agent name. Tokens are not bound to agents.
 - Items are refreshed when the inbox is read. Nothing notifies you.
-- The Queue page's Retry and Retry all failed still rerun jobs that are listed here
-  as unknown outcome.
+- Tasks under `/api/tasks` have no retry safety flag. They are still requeued on a
+  lease timeout and can be retried by hand, as before.
+- A cancelled job that had already started gets no inbox item. It is only refused.
 
 ## Provenance
 
