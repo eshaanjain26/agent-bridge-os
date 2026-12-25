@@ -141,3 +141,39 @@ export function drawFlow(source, title) {
   });
   return svg;
 }
+
+// Stacked columns, two series. Hover or focus a column to read it; the table has every value.
+export function columns(title, buckets, label, series) {
+  const W = 600, H = 180, base = H - 22, step = W / buckets.length;
+  const wide = Math.max(2, Math.min(28, step - 4));
+  const max = Math.max(1, ...buckets.map((b) => series.reduce((sum, [key]) => sum + b[key], 0)));
+  const text = (b) => label(b) + ': ' + series.map(([key, name]) => number(b[key]) + ' ' + name.toLowerCase())
+    .join(', ');
+  const readout = el('p', { class: 'readout mute small' }, 'Peak ' + number(max) + '. Point at a column for values.');
+  const show = (b) => () => { readout.textContent = text(b); };
+  const svg = sv('svg', { class: 'columns', viewBox: '0 0 ' + W + ' ' + H, role: 'group',
+    'aria-label': title + ' over time' }, sv('line', { class: 'axis', x1: 0, x2: W, y1: base, y2: base }));
+  const every = Math.ceil(buckets.length / 7);
+  buckets.forEach((b, i) => {
+    const x = i * step + (step - wide) / 2;
+    const group = sv('g', { tabindex: 0, 'aria-label': text(b), onmouseenter: show(b), onfocus: show(b) },
+      sv('rect', { class: 'hit', x: i * step, y: 0, width: step, height: base }), sv('title', {}, text(b)));
+    let top = base;
+    series.forEach(([key], n) => {
+      if (!b[key]) return;
+      const height = Math.max(2, (b[key] / max) * (base - 6));
+      top -= height;
+      group.append(sv('rect', { class: 's' + (n + 1), x, y: top, width: wide, height: Math.max(1, height - 2), rx: 2 }));
+    });
+    svg.append(group);
+    if (i % every === 0) svg.append(sv('text', { class: 'tick', x: i * step + step / 2, y: H - 6, 'text-anchor': 'middle' }, label(b)));
+  });
+  return el('figure', { class: 'chart' },
+    el('ul', { class: 'legend' }, series.map(([, name], n) => el('li', {}, el('span', { class: 'swatch s' + (n + 1) }), name))),
+    svg, readout,
+    el('details', { 'data-id': 'data-' + title }, el('summary', { id: 'data-' + title }, 'Show as a table'),
+      el('div', { class: 'scroll' }, el('table', {},
+        el('thead', {}, el('tr', {}, el('th', {}, 'Time'), series.map(([, name]) => el('th', {}, name)))),
+        el('tbody', {}, buckets.map((b) => el('tr', {}, el('td', {}, label(b)),
+          series.map(([key]) => el('td', {}, number(b[key]))))))))));
+}

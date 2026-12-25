@@ -19,6 +19,9 @@ function fill(node, attrs, kids) {
   return node;
 }
 
+// Who is signed in. The server enforces the limits; this only hides what would be refused.
+export const me = { name: '', role: 'admin', sign_in: false };
+
 // The router registers how to redraw, so pages can ask for it without importing app.js.
 let redraw = async () => {};
 export const onRefresh = (fn) => { redraw = fn; };

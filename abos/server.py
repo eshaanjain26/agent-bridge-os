@@ -24,13 +24,13 @@ from .tasks import TaskError, Tasks
 STATIC = os.path.join(ROOT, "static")
 DIAGRAMS = os.path.join(ROOT, "docs", "diagrams")
 PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context", "/command",
-         "/chat", "/queue", "/team", "/activity")
+         "/chat", "/queue", "/team", "/activity", "/monitor", "/audit")
 # Static files are an explicit allow list, so a request path is never turned into a file path.
 FILES = {"/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 FILES.update({"/js/%s.js" % name: ("js/%s.js" % name, "text/javascript")
               for name in ("app", "core", "charts", "overview", "setup", "mesh",
                            "dashboard", "diagrams", "context", "command", "chat", "queue",
-                           "team", "activity", "trail")})
+                           "team", "activity", "trail", "monitor", "audit")})
 MAX_BODY = 64 * 1024
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
@@ -276,7 +276,10 @@ class Handler(BaseHTTPRequestHandler):
                                                self._viewer()))
         tasks.sweep()
         if path == "/api/health":
-            return self._send(200, views.health(store))
+            full = views.health(store)
+            if self.role == "member":       # the shared board is not theirs to see
+                full = {k: full[k] for k in ("status", "version")}
+            return self._send(200, full)
         if path == "/api/agents":
             return self._send(200, views.agents(store))
         if path == "/api/tasks":

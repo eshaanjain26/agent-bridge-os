@@ -3,32 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>Agent Bridge OS</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
+  <div class="shell">
   <header>
-    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="26" height="26">Agent Bridge OS</a>
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24">Agent Bridge OS</a>
     <nav aria-label="Main">
-      <a href="/">Overview</a>
-      <a href="/chat">Chat</a>
-      <a href="/team">Team</a>
-      <a href="/queue">Queue</a>
-      <a href="/activity">Activity</a>
-      <a href="/setup">Setup</a>
-      <a href="/mesh">Mesh</a>
-      <a href="/command">Command</a>
-      <a href="/context">Context</a>
-      <a href="/dashboard">Observability</a>
-      <a href="/diagrams">Diagrams</a>
+      <div class="group"><p>Work</p>
+        <a href="/monitor">Monitor</a><a href="/chat">Chat</a><a href="/team">Team</a><a href="/queue">Queue</a></div>
+      <div class="group"><p>Records</p>
+        <a href="/activity">Activity</a><a href="/audit">Audit</a><a href="/dashboard">Observability</a></div>
+      <div class="group"><p>Manage</p>
+        <a href="/">Overview</a><a href="/setup">Setup</a><a href="/command">Command</a><a href="/mesh">Mesh</a>
+        <a href="/context">Context</a><a href="/diagrams">Diagrams</a></div>
     </nav>
-    <span class="health">System <span id="health" class="pill">checking</span></span>
+    <div class="foot">
+      <span class="health">System <span id="health" class="pill">checking</span></span>
+      <span id="who"></span>
+    </div>
   </header>
+  <div class="content">
   <div id="notice" role="status" hidden></div>
   <main id="main" tabindex="-1"></main>
+  </div>
+  </div>
   <noscript><p>Agent Bridge OS needs JavaScript. The API still works without it.</p></noscript>
   <script type="module" src="/js/app.js"></script>
 </body>
