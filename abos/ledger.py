@@ -21,6 +21,7 @@ from .vault import redact
 
 MAX_PAYLOAD = 16 * 1024
 MARKERS = ("tombstone", "superseded")
+RESERVED = ("needs.", "decision.")      # written by the needs-you inbox only
 _NAME = re.compile(r"^[\w.:-]{1,80}$")
 # access tokens issued by rbac.Users, which the shared redactor does not know about
 _OWN_TOKEN = re.compile(r"\babos_[A-Za-z0-9_-]{16,}")
@@ -178,6 +179,8 @@ class Ledger:
                 raise LedgerError("The superseded event is not part of this job.")
             if target["type"] in MARKERS:
                 raise LedgerError("A marker cannot be superseded.")
+            if target["type"].startswith(RESERVED):
+                raise LedgerError("Decision history cannot be superseded.")
         last = con.execute("SELECT hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
         row = {"event_id": event_id or "ev-" + uuid.uuid4().hex, "job_id": job_id,
                "agent": agent, "type": type, "actor": actor, "ts": float(now),

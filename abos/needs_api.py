@@ -13,7 +13,7 @@ from hub import api as hub_api
 from hub.engine import meta
 
 from . import tasks as task_rules
-from .ledger import Conflict, LedgerError
+from .ledger import RESERVED, Conflict, LedgerError
 from .needs import NeedsError
 
 SCAN = 500              # more dead jobs than this and the snapshot is incomplete
@@ -21,7 +21,6 @@ COOLDOWN_WORTH_ASKING = 60
 # decisions this build cannot carry out, with the reason shown to the person
 NOT_WIRED = {"reassign": "Reassign is not wired: the queue can only move a running job.",
              "pause": "Pause is not wired: the queue has no paused state."}
-RESERVED = ("needs.", "decision.")      # only the inbox itself may write these
 
 
 class Forbidden(Exception):
@@ -40,7 +39,15 @@ def _item(kind, key, job_id, agent, title, detail):
 class Inbox:
     def __init__(self, needs, engine, tasks):
         self.needs, self.ledger, self.engine, self.tasks = needs, needs.ledger, engine, tasks
-        self.lock = threading.Lock()    # one decision that touches the queue at a time
+        # held while reading the queue and while deciding, so a refresh cannot close
+        # an item between a retry and the record of it
+        self.lock = threading.RLock()
+
+    def _cancelled(self, job_id):
+        job = self.engine.queue.get(job_id)
+        task = self.tasks.store.tasks().get(job_id)
+        return bool(job and job["status"] == "dead" and job["reason"] == "canceled"
+                    or task and task["status"] == "aborted")
 
     # ---- sources ------------------------------------------------------
 
@@ -50,7 +57,6 @@ class Inbox:
         for job in jobs:
             reason = job["reason"] or ""
             if reason == "canceled":
-                self.needs.cancel_job(job["id"])
                 continue
             unknown = reason.startswith("not_retry_safe") or (
                 not job["retry_safe"] and job["attempts"] > 0
@@ -66,8 +72,6 @@ class Inbox:
     def _task_dead(self):
         found = []
         for task in self.tasks.store.tasks().values():
-            if task["status"] == "aborted":
-                self.needs.cancel_job(task["id"])
             if task["status"] != "failed" or task["demo"]:
                 continue
             found.append(_item(
@@ -107,14 +111,21 @@ class Inbox:
     def refresh(self):
         """Returns the sources that could not be read. Their items are left as they are."""
         problems = []
-        for name, read in (("hub", self._hub_dead), ("tasks", self._task_dead),
-                           ("quota", self._quota)):
+        with self.lock:
             try:
-                revision = self.ledger.head()       # before reading, never after
-                found, complete = read()
-                self.needs.sync(name, found, revision, complete)
+                for job_id in self.needs.open_jobs():
+                    if self._cancelled(job_id):
+                        self.needs.cancel_job(job_id)
             except Exception as error:
-                problems.append("Could not read %s (%s)." % (name, type(error).__name__))
+                problems.append("Could not check for cancelled jobs (%s)." % type(error).__name__)
+            for name, read in (("hub", self._hub_dead), ("tasks", self._task_dead),
+                               ("quota", self._quota)):
+                try:
+                    revision = self.ledger.head()       # before reading, never after
+                    found, complete = read()
+                    self.needs.sync(name, found, revision, complete)
+                except Exception as error:
+                    problems.append("Could not read %s (%s)." % (name, type(error).__name__))
         return problems
 
     # ---- reading ------------------------------------------------------
@@ -139,10 +150,11 @@ class Inbox:
             return self.transcript(args.get("job", ""), args.get("after", "0"))
         if path == "/api/needs":
             problems = self.refresh()
+            head = self.ledger.head()       # lets the page ignore an older reply
             waiting, closed = self.needs.list()
             for item in waiting + closed:
                 item["actions"] = self._actions(item)
-            return {"waiting": waiting, "closed": closed, "problems": problems,
+            return {"waiting": waiting, "closed": closed, "problems": problems, "head": head,
                     "signed_in": bool(actor), "may_decide": role in ("operator", "admin"),
                     "not_wired": sorted(NOT_WIRED)}
         match = re.match(r"^/api/needs/([\w-]+)$", path)
@@ -199,6 +211,10 @@ class Inbox:
             raise NeedsError("Not found.")
         item_id, decision = match.groups()
         if decision == "authorize":
+            # checked here, not only on refresh: nobody may have looked since the cancel
+            job_id = self.needs.get(item_id)["job_id"]
+            if self._cancelled(job_id):
+                self.needs.cancel_job(job_id)
             return 200, self.needs.authorize(item_id, body.get("job_id"), body.get("agent"),
                                              body.get("action"), who)
         if decision in NOT_WIRED:

@@ -111,6 +111,17 @@ class ApiTest(Base):
         self.assertEqual(self.waiting(), [])
         self.assertEqual(self.call("/api/needs/" + item["id"])[1]["state"], "cancelled")
 
+    def test_cancel_blocks_use_even_if_nobody_looked(self):
+        bot = self.user("bot", "worker")
+        job_id = self.hub.queue.submit({"agent": "x", "title": "t"})
+        _, item = self.ask(bot, job_id=job_id)
+        path = "/api/needs/%s/" % item["id"]
+        self.assertEqual(self.call(path + "approve", {"action_hash": item["action_hash"]})[0], 200)
+        self.hub.queue.cancel(job_id)
+        status, reply = self.call(path + "authorize",
+                                  {"job_id": job_id, "agent": "claude", "action": ACTION}, bot)
+        self.assertEqual(status, 409, reply)
+
     def test_quota_block_is_surfaced(self):
         self.hub.queue.cooldown("claude", 600)
         row = {"name": "claude", "queued": 1, "status": "cooling down"}

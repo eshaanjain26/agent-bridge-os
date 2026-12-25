@@ -76,6 +76,12 @@ class LedgerTest(unittest.TestCase):
         with self.assertRaises(LedgerError):
             self.ledger.append("job-1", "tombstone", "a", supersedes=rows[1]["event_id"])
 
+    def test_decision_history_cannot_be_hidden(self):
+        decision = self.ledger.append("job-1", "decision.denied", "owner")
+        for marker in ("tombstone", "superseded"):
+            with self.assertRaises(LedgerError):
+                self.ledger.append("job-1", marker, "a", supersedes=decision["event_id"])
+
     def test_secrets_are_not_stored(self):
         event = self.ledger.append(
             "job-1", "step", "a",

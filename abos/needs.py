@@ -311,6 +311,12 @@ class Needs:
                         self._set(con, dict(old), "superseded", "needs.superseded", "system")
             con.execute("INSERT OR REPLACE INTO synced VALUES(?,?)", (source, revision))
 
+    def open_jobs(self):
+        """Jobs with a question or approval that could still take effect."""
+        return [r["job_id"] for r in self.db.rows(
+            "SELECT DISTINCT job_id FROM items WHERE source='api' AND consumed_at IS NULL "
+            "AND state IN ('pending','approved')")]
+
     def cancel_job(self, job_id, actor="system"):
         """The job was cancelled: nothing it asked for may run."""
         with self.db.tx() as con:
