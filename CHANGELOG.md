@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (needs you)
+
+- Needs you page: questions, approvals, blocked agents, failed jobs and unknown outcomes,
+  most urgent first, with a per-job transcript. See `docs/NEEDS.md`.
+- Append-only job event ledger and single-use approvals bound to the exact action.
+- New `approve` permission for admin and operator. Approving, answering and retrying from
+  the inbox need a sign-in.
+
 ## Unreleased
 
 - `member` role: each person sees only their own hub chats, tasks, runs, usage and reports.

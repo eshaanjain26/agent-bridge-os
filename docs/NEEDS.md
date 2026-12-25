@@ -1,0 +1,89 @@
+# Needs you, and the job event ledger
+
+`/needs` lists what is waiting on a person. Both features live in `data/needs.db`
+(SQLite), which `abos.backup` already covers. Nothing here sends, spends, publishes
+or runs anything by itself.
+
+## What shows up
+
+Most urgent first:
+
+| Kind | Where it comes from | What you can do |
+| --- | --- | --- |
+| Unknown outcome | A hub job that died and is not safe to rerun | Record what you found, dismiss |
+| Approval | An agent asks over the API | Approve, deny, cancel, revoke before use |
+| Question | An agent asks over the API | Answer, cancel |
+| Failed job | Dead hub jobs, failed tasks | Retry, dismiss |
+| Blocked | Jobs waiting on a used up budget or a cooldown over 60s | Dismiss |
+
+States: `pending`, `answered`, `approved`, `denied`, `expired`, `cancelled`, `superseded`.
+
+Pause and reassign are **not wired**. The API answers 501 and changes nothing.
+
+Answers and approvals are only recorded. No worker in this repo reads them yet. An
+agent has to fetch its item and, for an approval, call `authorize` before acting.
+
+## Sign-in
+
+- Approve, answer and retry need a signed-in admin or operator. With no `ABOS_TOKEN`
+  and no users they are refused. Deny, cancel and dismiss still work.
+- You cannot approve a request made with your own token. Give each agent its own
+  `worker` user.
+- `worker` users can ask, authorize and write ledger events. They cannot decide.
+  `member` users see none of this.
+
+## API for agents
+
+```
+POST /api/needs
+  {"kind": "question", "job_id": "j-1", "agent": "claude", "title": "...",
+   "idempotency_key": "j-1-q1"}
+  {"kind": "approval", ..., "action": {"type": "shell", "command": "make release"},
+   "expires_in": 3600}
+GET  /api/needs/<id>                 state and answer
+POST /api/needs/<id>/authorize       {"job_id", "agent", "action"}
+POST /api/ledger                     {"job_id", "type", "agent", "payload", "event_id", ...}
+GET  /api/ledger?job=<id>&after=<seq>
+```
+
+Writes need the `X-ABOS: 1` header, like the rest of the API.
+
+## Approval rules (`approval-v1`)
+
+- Bound to job id, agent, SHA-256 of the canonical action, expiry, idempotency key
+  and policy version. Default life 1 hour, 30 seconds to 7 days.
+- **Act only on a 200 from `authorize`.** It works once. Anything else means stop.
+- A different action at `authorize` voids the approval. A new request for the same
+  job and agent voids the earlier one.
+- Expired, denied, cancelled, and cancelled-job approvals are refused.
+- Repeating a request or a decision changes nothing. A different one is a 409.
+- An action that looks like it holds a secret is rejected, not redacted.
+
+## Ledger rules
+
+- `seq` only goes up. Rows cannot be updated or deleted, and each is chained by hash.
+- Corrections are `superseded` events and removals are `tombstone` events. Decision
+  history cannot be superseded.
+- Reusing an `event_id` returns the first row, or 409 if the content differs.
+- `ts` is when it was recorded, `occurred_at` is when the producer says it happened.
+- Event types to use in transcripts: `checkpoint`, `artifact`, `test`, `diff` (text in
+  `payload.diff`), anything else is a step. `needs.*` and `decision.*` are reserved.
+- A snapshot of the queue can only close an item if it is complete, not older than
+  one already applied, and taken after the item was created. The page likewise
+  never drops events because a reply was late or partial.
+
+## Limits
+
+- Queue and task history is shown beside the ledger in a transcript. It is not
+  copied into it.
+- The hash chain detects edits, not someone who can rewrite the whole file.
+- Any `worker` token can act as any agent name. Tokens are not bound to agents.
+- Items are refreshed when the inbox is read. Nothing notifies you.
+- The Queue page's Retry and Retry all failed still rerun jobs that are listed here
+  as unknown outcome.
+
+## Provenance
+
+Written from the task description, on top of this repository's own queue, roles,
+redaction and UI helpers. No Alma code, assets, prompts, branding, screenshots or
+subsystems were opened or copied, and nothing was forked.
