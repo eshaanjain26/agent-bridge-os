@@ -14,6 +14,7 @@ import os
 import re
 import sqlite3
 import time
+import unicodedata
 import uuid
 from contextlib import contextmanager
 
@@ -49,6 +50,17 @@ class LedgerError(ValueError):
 
 class Conflict(LedgerError):
     """The same id or key was reused for something different."""
+
+
+def check_agent(agent):
+    """An agent named by a caller: visible text with nothing around it, or none. Checked
+    where a request comes in, not in append, so rows filed before this can still be closed."""
+    if agent is None or agent == "":
+        return
+    if not isinstance(agent, str) or agent != agent.strip() or any(
+            unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in agent):
+        raise LedgerError("agent must be plain text, with no line breaks, hidden characters "
+                          "or surrounding spaces.")
 
 
 def canonical(value):

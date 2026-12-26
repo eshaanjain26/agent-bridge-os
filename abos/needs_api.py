@@ -14,7 +14,7 @@ from hub import api as hub_api
 from hub.engine import meta
 
 from . import tasks as task_rules
-from .ledger import MARKERS, RESERVED, Conflict, LedgerError
+from .ledger import MARKERS, RESERVED, Conflict, LedgerError, check_agent
 from .needs import NeedsError
 from .vault import storable
 
@@ -304,6 +304,7 @@ class Inbox:
             if kind not in MARKERS and isinstance(job_id, str) and job_id \
                     and not self._exists(job_id):
                 raise NeedsError("Unknown job.")
+            check_agent(body.get("agent"))
             event = self.ledger.append(
                 body.get("job_id"), kind, who, body.get("agent", ""), body.get("payload"),
                 body.get("event_id"), body.get("occurred_at"), body.get("supersedes"))
@@ -314,6 +315,7 @@ class Inbox:
                 raise NeedsError("job_id is required.")
             if not self._exists(job_id):
                 raise NeedsError("Unknown job.")
+            check_agent(body.get("agent"))      # before needs.py trims it into another name
             common = (job_id, body.get("agent"), body.get("title"))
             extra = {"detail": body.get("detail", ""), "expires_in": body.get("expires_in"),
                      "actor": who}
