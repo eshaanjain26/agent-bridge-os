@@ -42,6 +42,7 @@ FIELD_MAX = 4000    # of a text field as sent; the hub keeps no more of any
 REPLY_MAX = 65536   # a hub reply is tiny; never read more of one than this
 SEND_DEADLINE = 5.0  # seconds for a whole send and its reply
 LOCK_WAIT = 1.0     # seconds; the lock is only held to change the spool, never while sending
+APPEND_TRIES = 3    # writes of a line whose file is swapped away under it
 HOOKS = {"UserPromptSubmit": "prompt", "PostToolUse": "tool", "PostToolUseFailure": "error",
          "Stop": "done", "SubagentStop": "done", "SessionStart": "started", "SessionEnd": "ended",
          "Notification": "note"}
@@ -167,7 +168,10 @@ def deliver(event, url, token, spool=SPOOL):
     events, taken, unmarked, unusable = [], set(), set(), set()
     held = 0
     size = len(json.dumps(event))       # the new event always goes
+    older = _older_copies(waiting, event["agent"], token)
     for line in waiting:
+        if line in older:       # the hub keeps the first copy of an id it gets
+            continue
         try:
             old = _parse(line)
             mark = old.pop("binding", None)
@@ -192,6 +196,8 @@ def deliver(event, url, token, spool=SPOOL):
                 events.append(old)
                 taken.add(line)
                 size += length
+    # an older copy leaves the spool along with the newer one that was sent for it
+    taken.update(line for line, newest in older.items() if newest in taken)
     if held:
         print("report: %d waiting event(s) with no id not sent, as one could not be written into "
               "%s; left there" % (held, spool), file=sys.stderr)
@@ -226,6 +232,25 @@ def deliver(event, url, token, spool=SPOOL):
             except OSError as error:    # sent again later; the hub stores each id once
                 print("report: %s was not rewritten (%s); it is as it was"
                       % (spool, error.strerror or error), file=sys.stderr)
+
+
+def _older_copies(waiting, agent, token):
+    """{line: the newest line with its id}, for waiting lines that a later one replaces, as a
+    corrected line added after the original does. Only lines this report could send count."""
+    newest, seen = {}, []
+    for line in waiting:
+        try:
+            old = _parse(line)
+            mark = old.pop("binding", None)
+            if not (mark == binding(old, token) and old.get("id") and old.get("session")
+                    and old.get("agent") and (not token or old["agent"] == agent)):
+                continue
+            ident = json.dumps(old["id"])
+        except (ValueError, AttributeError, TypeError):
+            continue
+        newest[ident] = line
+        seen.append((line, ident))
+    return {line: newest[ident] for line, ident in seen if line != newest[ident]}
 
 
 def _waiting(spool):
@@ -453,17 +478,32 @@ def _open_private(path, flags):
 
 
 def _append(lines, path):
-    """Append unless the file is already over the cap; say whether the lines went in."""
-    fd, info = _open_private(path, os.O_RDWR | os.O_CREAT | os.O_APPEND)
-    # surrogateescape: a set-aside line that was not UTF-8 is written byte for byte
-    with os.fdopen(fd, "a", encoding="utf-8", errors="surrogateescape") as handle:
-        if info.st_size > MAX_SPOOL:
-            return False
-        # a sender killed part way through a write leaves half a line; end it, or what we
-        # add would be read as part of it and lost
-        torn = info.st_size and os.pread(fd, 1, info.st_size - 1) != b"\n"
-        handle.write(("\n" if torn else "") + "\n".join(lines) + "\n")
-    return True
+    """Append unless the file is already over the cap; say whether the lines went in. A writer
+    without the lock can find the file swapped away after it opened it, so it then writes
+    again; a line that lands twice is stored once, by its id."""
+    for _ in range(APPEND_TRIES):
+        fd, info = _open_private(path, os.O_RDWR | os.O_CREAT | os.O_APPEND)
+        # surrogateescape: a set-aside line that was not UTF-8 is written byte for byte
+        with os.fdopen(fd, "a", encoding="utf-8", errors="surrogateescape") as handle:
+            if info.st_size > MAX_SPOOL:
+                return False
+            # a sender killed part way through a write leaves half a line; end it, or what
+            # we add would be read as part of it and lost
+            torn = info.st_size and os.pread(fd, 1, info.st_size - 1) != b"\n"
+            handle.write(("\n" if torn else "") + "\n".join(lines) + "\n")
+            handle.flush()
+            if _still_at(path, fd):
+                return True
+    raise OSError("it kept being replaced while being written to")
+
+
+def _still_at(path, fd):
+    """Whether `path` still names the file open as `fd`."""
+    try:
+        now = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return os.path.samestat(now, os.fstat(fd))
 
 
 def _set_aside(lines, path):

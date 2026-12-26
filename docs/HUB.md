@@ -94,6 +94,7 @@ successful report from the same token. One with no `binding` is moved to
 `spool.jsonl.unbound`; one whose `id` or `binding` no longer match stays in
 `spool.jsonl`, unsent and without a message. One whose `id` the hub already has is not
 stored again, even if you changed its text, and leaves `spool.jsonl` without a message.
+Of two waiting copies of one `id`, the later one in the file is sent.
 With a token, a waiting event is sent only by a report under the same `--agent` name, so
 one kept under a mistyped name stays in `spool.jsonl` without a message. A worker token is
 never accepted under that name; to recover the event, correct its `agent` in the file and

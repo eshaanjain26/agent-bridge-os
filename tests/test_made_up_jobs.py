@@ -1026,6 +1026,57 @@ class SpoolBindingTest(BindingBase):
             self.send_nothing()
         self.assertEqual(self.waiting(), ["theirs", "THEIRS"])
 
+    def test_a_keep_that_stalls_past_the_swap_writes_its_line_again(self):
+        report.keep(self.event("old"), self.spool, self.claude)
+        opened, go = threading.Event(), threading.Event()
+        real_pread, real_locked = os.pread, report._locked
+
+        def pread(*args):       # the last call before the write
+            if threading.current_thread().name == "late" and not opened.is_set():
+                opened.set()
+                go.wait(5)
+            return real_pread(*args)
+
+        @contextlib.contextmanager
+        def locked(spool):      # the late keep() has timed out on the lock
+            if threading.current_thread().name == "late":
+                yield False
+            else:
+                with real_locked(spool) as held:
+                    yield held
+
+        late = threading.Thread(name="late", target=report.keep,
+                                args=(self.event("late"), self.spool, self.claude))
+        with mock.patch.object(report, "_locked", locked), mock.patch.object(os, "pread", pread):
+            late.start()
+            self.assertTrue(opened.wait(5))
+            self.send_nothing()
+            go.set()
+            late.join(5)
+        self.assertEqual(self.waiting(), ["late"])
+
+    def append_copy(self, **changes):
+        """Add to the spool a copy of its first line, changed as a hand correction is."""
+        with open(self.spool, encoding="utf-8") as handle:
+            copy = dict(json.loads(handle.readline()), **changes)
+        with open(self.spool, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(copy) + "\n")
+
+    def sent_details(self):
+        report.deliver(self.event("next"), self.base, self.claude, self.spool)
+        return sorted(r["detail"] for r in self.hub.trace.events(session="s1"))
+
+    def test_a_correction_added_beside_a_waiting_event_is_the_one_sent(self):
+        report.keep(dict(self.event("old"), detail="typo"), self.spool, self.claude)
+        self.append_copy(detail="corrected")
+        self.assertEqual(self.sent_details(), ["corrected", "next"])
+        self.assertFalse(os.path.exists(self.spool))
+
+    def test_a_copy_with_a_wrong_mark_replaces_nothing(self):
+        report.keep(dict(self.event("old"), detail="kept"), self.spool, self.claude)
+        self.append_copy(detail="forged", binding="0" * 32)
+        self.assertEqual(self.sent_details(), ["kept", "next"])
+
     def tear(self):
         """A whole waiting event, then half of one, as a killed append leaves it."""
         report.keep(self.event("a1"), self.spool, self.claude)

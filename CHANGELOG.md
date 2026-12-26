@@ -35,6 +35,8 @@
 - `report.py` no longer deletes or replaces a spool that changed after it was read, such
   as a line appended or edited by hand during a send,
   and puts back a line written into it just as it was being swapped.
+  A reporter that writes after the swap writes its line again, and of two waiting copies
+  of an event the later one is sent.
 
 ## Unreleased
 
