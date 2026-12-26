@@ -17,6 +17,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .queue import Unstorable, _dumps
+
 RATE_LIMITED = 75
 ROOT = str(Path(__file__).resolve().parent.parent)
 
@@ -29,11 +31,20 @@ def command_for(config):
     return config["cmd"]
 
 
-def _read_json(path):
+class BadCheckpoint(Exception):
+    """The agent saved a checkpoint that cannot be stored."""
+
+
+def _read_checkpoint(path):
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None     # missing or half written; keep the previous checkpoint
+    try:
+        _dumps(value)
+    except Unstorable as exc:
+        raise BadCheckpoint(str(exc))
+    return value
 
 
 def render_prompt(request):
@@ -78,6 +89,9 @@ def run_one(queue, agent, config, stop=None, owner=None, beat_s=5.0, lease_s=60)
     job_id, token = job["id"], job["lease_token"]
     try:
         _execute(queue, job, config, stop, beat_s, lease_s)
+    except BadCheckpoint as exc:
+        # a retry would resume from an older checkpoint and could repeat what was done since
+        queue.fail(job_id, token, "checkpoint_rejected: %s" % exc, retry=False)
     except Exception as exc:        # a bad job must not take the worker down
         queue.fail(job_id, token, "worker_error: %r" % exc)
     return job_id
@@ -124,21 +138,22 @@ def _execute(queue, job, config, stop, beat_s, lease_s):
                     pass
                 if stop.is_set():
                     _kill_group(proc)
-                    queue.heartbeat(job_id, token, lease_s, checkpoint=_read_json(ckpt))
+                    queue.heartbeat(job_id, token, lease_s, checkpoint=_read_checkpoint(ckpt))
                     queue.release(job_id, token, reason="worker_shutdown")
                     return
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
-                seen = _read_json(ckpt)
+                seen = _read_checkpoint(ckpt)
                 note = seen.get("progress") if isinstance(seen, dict) else None
                 if not queue.heartbeat(job_id, token, lease_s, checkpoint=seen, progress=note):
                     return      # lease lost; finally kills the process
         finally:
             _kill_group(proc)   # also reaps helpers the agent left behind
 
-        latest = _read_json(ckpt)
-        advanced = latest is not None and latest != job["checkpoint"]
+        latest = _read_checkpoint(ckpt)
+        # compared as it will be stored, or a lone surrogate would look like progress every run
+        advanced = latest is not None and json.loads(_dumps(latest)) != job["checkpoint"]
         if latest is not None:
             queue.heartbeat(job_id, token, lease_s, checkpoint=latest)
         if timed_out:

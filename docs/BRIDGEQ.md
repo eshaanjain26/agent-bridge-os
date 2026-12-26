@@ -41,7 +41,26 @@ A JSON list. Only `agent` is required.
 | Backpressure | A full queue rejects the whole batch (CLI exit 75). |
 | Sub-agents | Needs `allow_spawn`. Depth 2, 8 children, one round. Reply `{"result": null, "spawn": [...]}`. |
 | Cache | Opt-in with `cache: true`. Never for jobs with dependencies, spawning or `retry_safe: false`. |
-| Dead letter | `dead` jobs keep a reason. `requeue` revives them and their dependents. |
+| Dead letter | `dead` jobs keep a reason. `requeue` revives them and their dependents. A parent waits again for any unfinished sub-job, whichever was requeued first. A parent already running keeps its lease and may finish without it; if it goes back to the queue instead (retry, lost lease, yield, release, deferral, failover), it waits. A parent stored as queued with an unfinished sub-job (left by an older version) is put to waiting when claim reaches it, so it may show as queued until then. A sub-job wait, a requeue, a failover, or a retry after any other failure (including a lost lease) ends the router's outage window: the next outage is timed afresh. Time in which nobody tried the job (router off, agent disabled, long queue) is left out of the window, apart from one full backoff (15 min) and one attempt per gap. It refuses one that may already have acted (not retry safe and started), see `docs/NEEDS.md`. |
+
+## Rejected checkpoints: inspect before requeue
+
+A job dead with `checkpoint_rejected` saved a checkpoint that could not be stored (two keys
+differ only in a lone surrogate). The queue keeps the last good checkpoint, not the
+rejected one. Whatever the agent did after that last good checkpoint is not recorded, and
+a requeued job does it again.
+
+Before requeueing:
+
+1. Run `python3 -m bridgeq show <job-id>` and read `checkpoint`. Requeue clears `reason`.
+2. Check outside the queue (files, sent messages, posts) what the agent did after that step.
+3. Requeue only if doing it again is harmless, and fix what made the bad keys or it can
+   fail the same way.
+
+A retry-safe job is revived by `bridgeq requeue`, the Queue page's Retry, the inbox's Retry
+and also **Retry all failed**, which does not stop for this reason. Check the dead list
+before using it. A job that is not retry safe stays refused unless overridden
+(`docs/NEEDS.md`), and an override resumes from the same checkpoint.
 
 ## Side effects
 

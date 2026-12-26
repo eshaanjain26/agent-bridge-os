@@ -28,6 +28,7 @@ def main(argv=None):
     u.add_argument("action", choices=("add", "remove", "list"))
     u.add_argument("name", nargs="?")
     u.add_argument("role", nargs="?")
+    u.add_argument("agent", nargs="?", help="worker only: the agent it acts for (default: name)")
     e = sub.add_parser("audit-export")
     e.add_argument("out")
     e.add_argument("--format", choices=("jsonl", "csv"), default="jsonl")
@@ -77,7 +78,7 @@ def main(argv=None):
             if args.action == "list":
                 _show(users.list())
             elif args.action == "add":
-                print(users.add(args.name, args.role))
+                print(users.add(args.name, args.role, args.agent))
                 print("Shown once. Restart is not needed.", file=sys.stderr)
             else:
                 users.remove(args.name)

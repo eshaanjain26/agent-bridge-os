@@ -3,10 +3,12 @@ import re
 import shutil
 from urllib.parse import parse_qs
 
+from bridgeq.queue import outcome_unknown
+
 from . import adapters, prompts
 from .config import PRESETS, ConfigError
 from .engine import HubError, meta
-from .trace import OWN_JOBS, OWN_RUNS
+from .trace import MAX_ID, OWN_JOBS, OWN_RUNS, storable
 
 PREFIX = "/api/hub/"
 MAX_BODY = 1024 * 1024
@@ -15,6 +17,10 @@ STATES = ("queued", "leased", "waiting", "done", "dead")
 
 class NotFound(HubError):
     pass
+
+
+class Blocked(HubError):
+    """Refused because the job may already have acted."""
 
 
 def _int(args, name, default):
@@ -32,6 +38,7 @@ def view(engine, job, full=False):
                                "finished_at", "parent_id", "lane")}
     out.update(kind=hub.get("kind", "task"), run_id=hub.get("run_id"),
                thread=hub.get("thread"), retry_safe=bool(job["retry_safe"]),
+               outcome_unknown=outcome_unknown(job),
                waiting_until=job["not_before"] or None, partial=engine.partial.get(job["id"]))
     out["title"] = engine.clean(out["title"] or "")
     if full:
@@ -250,6 +257,7 @@ def _trace(engine, body, owner=""):
     events = body.get("events", [body])
     if not isinstance(events, list) or len(events) > 200:
         raise HubError("Send up to 200 events.")
+    changed = []        # ids already held with other content: the first copy stays
     for event in events:
         if not isinstance(event, dict) or not event.get("agent") or not event.get("session"):
             raise HubError("Each event needs agent and session.")
@@ -260,13 +268,15 @@ def _trace(engine, body, owner=""):
                 tokens[name] = value
         at = event.get("at")
         now = engine.clock()
-        engine.trace.event(
-            event["agent"], event.get("kind") or "note", event.get("name"), event.get("detail"),
-            source="external", session=str(event["session"])[:100], owner=owner,
-            ext_id=str(event["id"])[:100] if event.get("id") else None,
-            at=at if isinstance(at, (int, float)) and now - 30 * 86400 < at <= now + 60 else None,
-            **tokens)
-    return {"accepted": len(events)}
+        ext_id = str(event["id"])[:MAX_ID] if event.get("id") else None
+        if engine.trace.event(
+                event["agent"], event.get("kind") or "note", event.get("name"),
+                event.get("detail"), source="external", session=str(event["session"])[:100],
+                owner=owner, ext_id=ext_id,
+                at=at if isinstance(at, (int, float)) and now - 30 * 86400 < at <= now + 60
+                else None, **tokens):
+            changed.append(ext_id)
+    return dict({"accepted": len(events)}, **({"changed": changed} if changed else {}))
 
 
 def post(engine, path, body, actor="", viewer=None):
@@ -278,9 +288,11 @@ def post(engine, path, body, actor="", viewer=None):
         priority = body.get("priority", 0)
         if isinstance(priority, bool) or not isinstance(priority, int) or not -100 <= priority <= 100:
             raise HubError("priority must be -100 to 100.")
+        if not isinstance(body.get("retry_safe", True), bool):
+            raise HubError("retry_safe must be true or false.")
         return 201, {"id": engine.submit(body.get("agent"), body.get("prompt"),
                                          body.get("title"), priority,
-                                         body.get("retry_safe") is not False, actor)}
+                                         body.get("retry_safe", True), actor)}
     if route == "runs":
         return 201, {"id": engine.start_run(
             body.get("goal"), body.get("orchestrator"), body.get("workers"),
@@ -289,11 +301,12 @@ def post(engine, path, body, actor="", viewer=None):
     if route == "trace":
         return 200, _trace(engine, body, actor)
     if route == "requeue-dead":
-        ids = [j["id"] for j in engine.queue.list("dead", body.get("agent"), 500, owner=viewer)
-               if j["reason"] != "canceled"]
+        dead = engine.queue.list("dead", storable(body.get("agent")), 500, owner=viewer)
+        ids = [j["id"] for j in dead if j["reason"] != "canceled"]
         count = sum(engine.queue.requeue(i) for i in reversed(ids))
         engine.wake.set()
-        return 200, {"requeued": count}
+        blocked = sum(outcome_unknown(j) for j in map(engine.queue.get, ids))
+        return 200, {"requeued": count, "blocked": blocked}
     match = re.match(r"^jobs/([\w-]+)/(priority|cancel|requeue)$", route)
     if match:
         job_id, action = match.groups()
@@ -308,6 +321,9 @@ def post(engine, path, body, actor="", viewer=None):
             done = engine.queue.cancel(job_id)
         else:
             done = engine.queue.requeue(job_id)
+            if not done and outcome_unknown(engine.queue.get(job_id)):
+                raise Blocked("The outcome of this job is unknown: it may already have acted. "
+                              "Retry is off. Check what happened, then see Needs you.")
         if not done:
             raise HubError("That job cannot be changed now.")
         job = engine.queue.get(job_id)
@@ -322,7 +338,7 @@ def post(engine, path, body, actor="", viewer=None):
                 if not engine.config.delete(name):
                     raise NotFound("Unknown agent.")
                 return 200, {"deleted": True}
-            agent = engine.config.update(name, body)
+            agent = engine.config.update(name, {k: storable(v) for k, v in body.items()})
         except ConfigError as error:
             raise HubError(str(error))
         engine.wake.set()
@@ -336,7 +352,7 @@ def post(engine, path, body, actor="", viewer=None):
 def _worker(engine, action, body):
     if action == "claim":
         return {"job": engine.remote_claim(str(body.get("agent")), body.get("worker") or "remote")}
-    job_id, token = str(body.get("id")), str(body.get("lease_token"))
+    job_id, token = (storable(str(body.get(key))) for key in ("id", "lease_token"))
     if action == "heartbeat":
         steps = body.get("steps")
         return {"ok": engine.remote_heartbeat(job_id, token,

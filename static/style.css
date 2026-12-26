@@ -100,7 +100,12 @@ label { display: block; font-size: 13px; color: var(--mute); margin: 10px 0 4px;
 .busy, .leased, .queued, .estimate, .due, .timeout, .retry, .failover, .not-set-up {
   --tone: var(--warn); --tone-bg: var(--warn-soft); }
 .degraded, .failed, .aborted, .invalid, .error, .offline { --tone: var(--bad); --tone-bg: var(--bad-soft); }
+.approved, .answered { --tone: var(--ok); --tone-bg: var(--ok-soft); }
+.pending, .approval, .question, .blocked { --tone: var(--warn); --tone-bg: var(--warn-soft); }
+.unknown-outcome, .failed-job, .denied, .expired { --tone: var(--bad); --tone-bg: var(--bad-soft); }
 .pill { color: var(--tone, var(--mute)); background: var(--tone-bg, var(--soft)); }
+.need + .need, details > .need { margin-top: 12px; }
+.trail { padding-left: 18px; overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }

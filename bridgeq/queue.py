@@ -6,6 +6,7 @@ worker that lost its lease cannot overwrite the newer attempt.
 """
 import hashlib
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -43,6 +44,8 @@ CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(agent, status, priority DESC, crea
 CREATE TABLE IF NOT EXISTS starts(agent TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS cooldown(agent TEXT PRIMARY KEY, until REAL);
 CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, result TEXT, created_at REAL);
+CREATE TABLE IF NOT EXISTS override_marks(
+  request_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, applied INTEGER NOT NULL, at REAL NOT NULL);
 """
 
 
@@ -50,8 +53,45 @@ class Backpressure(Exception):
     """The queue is full; submit again later."""
 
 
+class Unstorable(ValueError):
+    """Refused: storing it would change which thing it names, or drop a value."""
+
+
+def is_text(value):
+    """False for text holding a lone surrogate, or argument bytes that are not UTF-8."""
+    try:
+        value.encode()
+    except UnicodeError:
+        return False
+    return True
+
+
+def _text(value):
+    """Text with every lone surrogate made U+FFFD: JSON can spell one, the database cannot
+    hold it. Anything that is not text is returned as it is."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", value) if isinstance(value, str) else value
+
+
+def _distinct(pairs):
+    if len(dict(pairs)) < len(pairs):
+        raise Unstorable("two keys differ only in a lone surrogate")
+    return dict(pairs)
+
+
 def _dumps(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    text = _text(raw)
+    if text != raw:     # keys that were different may be the same now: never merge them
+        json.loads(text, object_pairs_hook=_distinct)
+    return text
+
+
+def outcome_unknown(job):
+    """True for a dead job that is not safe to rerun and may already have acted.
+    `started_at` is used, not `attempts`: a yield gives the attempt back."""
+    return job["status"] == "dead" and (
+        (job["reason"] or "").startswith("not_retry_safe")
+        or (not job["retry_safe"] and job["started_at"] is not None))
 
 
 class Queue:
@@ -110,6 +150,11 @@ class Queue:
         if not agent or not isinstance(agent, str):
             raise ValueError("job needs an agent")
         idem = spec.get("idempotency_key")
+        # Identifiers are matched exactly, so they are never rewritten as other text is.
+        for name, value in (("agent", agent), ("lane", spec.get("lane")),
+                            ("idempotency_key", idem)):
+            if isinstance(value, str) and not is_text(value):
+                raise Unstorable("%s is not valid text" % name)
         if idem:
             row = con.execute("SELECT id FROM jobs WHERE idem_key=?", (idem,)).fetchone()
             if row:
@@ -118,6 +163,8 @@ class Queue:
         after = []
         for ref in spec.get("after") or []:
             dep = keys.get(ref, ref)
+            if isinstance(dep, str) and not is_text(dep):
+                raise Unstorable("after is not valid text")
             row = con.execute("SELECT status FROM jobs WHERE id=?", (dep,)).fetchone()
             if not row:
                 raise ValueError("unknown dependency: %s" % ref)
@@ -127,7 +174,11 @@ class Queue:
 
         payload = spec.get("payload") or {}
         context = spec.get("context") or ""
-        retry_safe = bool(spec.get("retry_safe", True))
+        retry_safe = spec.get("retry_safe", True)
+        # "false" is truthy: guessing here could run something twice
+        if retry_safe not in (True, False, None):
+            raise ValueError("retry_safe must be true or false")
+        retry_safe = bool(retry_safe)
         cache_key = None
         # Caching is opt-in and never applies to work with side effects.
         if spec.get("cache") and retry_safe and not spec.get("allow_spawn") and not after:
@@ -156,7 +207,7 @@ class Queue:
             " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, batch_id, parent["id"] if parent else None,
              parent["depth"] + 1 if parent else 0, agent, spec.get("lane"),
-             spec.get("title") or "", _dumps(payload), context, status,
+             _text(spec.get("title") or ""), _dumps(payload), _text(context), status,
              int(spec.get("priority", 0)), int(spec.get("max_attempts", 3)),
              timeout_s, int(retry_safe), int(bool(spec.get("allow_spawn"))),
              _dumps(after), cache_key, idem, result, cached, now, finished))
@@ -208,6 +259,10 @@ class Queue:
                         done[dep] = json.loads(d["result"]) if d["result"] else None
                 if len(done) != len(deps):
                     continue
+                # Rows stored as queued with an open sub-job may never change state
+                # again on their own, so they are caught here.
+                if self._await_children(con, job["id"]):
+                    continue
                 token = uuid.uuid4().hex
                 con.execute(
                     "UPDATE jobs SET status='leased',lease_token=?,lease_owner=?,"
@@ -234,7 +289,7 @@ class Queue:
                             (_dumps(checkpoint), job_id))
             if progress is not None:
                 con.execute("UPDATE jobs SET progress=? WHERE id=?",
-                            (str(progress)[:500], job_id))
+                            (_text(str(progress)[:500]), job_id))
             return True
 
     def _owned(self, con, job_id, token):
@@ -329,6 +384,7 @@ class Queue:
                 "UPDATE jobs SET status='queued',lease_token=NULL,"
                 "attempts=attempts-1,continuations=continuations+? WHERE id=?",
                 (int(not free), job_id))
+            self._await_children(con, job_id)
             return True
 
     def fail(self, job_id, token, reason, resumed=False, retry=True):
@@ -360,7 +416,8 @@ class Queue:
             con.execute(
                 "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
                 "attempts=attempts-1,continuations=continuations+? WHERE id=?",
-                (until, reason, 1 if cooldown_s else 0, job_id))
+                (until, _text(reason), 1 if cooldown_s else 0, job_id))
+            self._await_children(con, job_id)
             if cooldown_s:
                 con.execute("INSERT OR REPLACE INTO cooldown VALUES(?,?)",
                             (job["agent"], until))
@@ -377,11 +434,13 @@ class Queue:
         con.execute(
             "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
             "attempts=attempts-?,continuations=continuations+? WHERE id=?",
-            (self.clock() + wait, reason, int(resumed), int(resumed and not free), job["id"]))
+            (self.clock() + wait, _text(reason), int(resumed), int(resumed and not free), job["id"]))
+        self._end_outage(con, job["id"])    # not an outage failure: any outage is over
+        self._await_children(con, job["id"])
 
     def _kill(self, con, job_id, reason):
         con.execute("UPDATE jobs SET status='dead',reason=?,finished_at=?,lease_token=NULL"
-                    " WHERE id=?", (reason[:2000], self.clock(), job_id))
+                    " WHERE id=?", (_text(reason[:2000]), self.clock(), job_id))
         self._finished(con, job_id)
 
     def _finished(self, con, job_id):
@@ -399,8 +458,28 @@ class Queue:
             "SELECT COUNT(*) FROM jobs WHERE parent_id=? AND status NOT IN ('done','dead')",
             (parent_id,)).fetchone()[0]
         if not open_children:
-            con.execute("UPDATE jobs SET status='queued' WHERE id=? AND status='waiting'",
-                        (parent_id,))
+            if con.execute("UPDATE jobs SET status='queued' WHERE id=? AND status='waiting'",
+                           (parent_id,)).rowcount:
+                self._end_outage(con, parent_id)    # waiting was not outage time
+
+    def _await_children(self, con, job_id):
+        """A queued job with an unfinished sub-job waits for it instead. A leased
+        one is left alone: its attempt may finish, and this is applied if it
+        comes back to the queue. True if the job was put to waiting."""
+        return con.execute(
+            "UPDATE jobs SET status='waiting' WHERE id=? AND status='queued' AND EXISTS"
+            " (SELECT 1 FROM jobs AS child WHERE child.parent_id=jobs.id"
+            " AND child.status NOT IN ('done','dead'))", (job_id,)).rowcount == 1
+
+    def _end_outage(self, con, job_id):
+        """Forget when the router first deferred this job, so that the next outage
+        is timed from its own start."""
+        payload = json.loads(con.execute(
+            "SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()["payload"])
+        hub = payload.get("hub") if isinstance(payload, dict) else None
+        if isinstance(hub, dict) and hub.pop("first_deferred", None) is not None:
+            hub.pop("retry_due", None)
+            con.execute("UPDATE jobs SET payload=? WHERE id=?", (_dumps(payload), job_id))
 
     def _children(self, con, job_id):
         return [{"id": r["id"], "title": r["title"], "status": r["status"],
@@ -462,7 +541,8 @@ class Queue:
             con.execute(
                 "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
                 "attempts=attempts-1,payload=? WHERE id=?",
-                (self.clock() + delay, reason[:2000], _dumps(payload), job_id))
+                (self.clock() + delay, _text(reason[:2000]), _dumps(payload), job_id))
+            self._await_children(con, job_id)
             return True
 
     def reassign(self, job_id, token, agent, payload, reason):
@@ -471,10 +551,16 @@ class Queue:
             job = self._owned(con, job_id, token)
             if not job or not job["retry_safe"]:
                 return False
+            if agent != job["agent"]:       # note when the earlier agent lost it
+                released = (payload or {}).get("_released")
+                released = dict(released) if isinstance(released, dict) else {}
+                released[job["agent"]] = self.clock()
+                payload = dict(payload or {}, _released=released)
             con.execute(
                 "UPDATE jobs SET status='queued',agent=?,payload=?,reason=?,lease_token=NULL,"
                 "attempts=0,not_before=0,cache_key=NULL WHERE id=?",
-                (agent, _dumps(payload), reason[:2000], job_id))
+                (agent, _dumps(payload), _text(reason[:2000]), job_id))
+            self._await_children(con, job_id)
             return True
 
     def move_waiting(self, agent, targets, reason, limit=500):
@@ -552,11 +638,59 @@ class Queue:
 
     # ---- DLQ / inspection ---------------------------------------------
 
-    def requeue(self, job_id):
-        """Revive a dead job, plus anything that died only because of it."""
+    def state_hash(self, job):
+        """What a person saw when they confirmed an override. `job` is from get()."""
+        return hashlib.sha256(_dumps([job[k] for k in (
+            "id", "agent", "title", "payload", "context", "after_ids", "retry_safe",
+            "attempts", "reason", "started_at", "finished_at")]).encode()).hexdigest()
+
+    def unknown_cancelled(self):
+        """Every job cancelled after it may have acted, however old."""
+        con = self._connect()
+        try:
+            return [self._public(r) for r in con.execute(
+                "SELECT * FROM jobs WHERE status='dead' AND reason='canceled' AND retry_safe=0"
+                " AND started_at IS NOT NULL")]
+        finally:
+            con.close()
+
+    def _mark(self, con, request_id):
+        return con.execute("SELECT applied FROM override_marks WHERE request_id=?",
+                           (request_id,)).fetchone()
+
+    def settle_override(self, request_id, job_id):
+        """Did that override requeue the job? If not, it is now barred from doing so.
+        None when the job is gone, so nothing can be shown either way."""
         with self._tx() as con:
-            job = con.execute("SELECT after_ids FROM jobs WHERE id=?", (job_id,)).fetchone()
-            for dep in json.loads(job["after_ids"]) if job else []:
+            mark = self._mark(con, request_id)
+            if mark:
+                return bool(mark["applied"])
+            if not con.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
+                return None
+            con.execute("INSERT INTO override_marks VALUES(?,?,0,?)",
+                        (request_id, job_id, self.clock()))
+            return False
+
+    def requeue(self, job_id, override=None, request_id=None):
+        """Revive a dead job, plus anything that died only because of it.
+
+        A job with an unknown outcome is refused unless `override` is the
+        state_hash of the job as it is now. A cancelled one is always refused.
+        `request_id` is recorded in the same transaction, see settle_override.
+        Returns how many jobs were revived, or False if refused."""
+        with self._tx() as con:
+            if request_id and self._mark(con, request_id):
+                return False
+            row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not row:
+                return False
+            job = self._public(row)
+            if outcome_unknown(job):
+                if job["reason"] == "canceled" or override != self.state_hash(job):
+                    return False
+            elif override is not None:
+                return False
+            for dep in job["after_ids"]:
                 if con.execute("SELECT 1 FROM jobs WHERE id=? AND status='dead'",
                                (dep,)).fetchone():
                     return False    # requeue the failed dependency instead
@@ -565,18 +699,27 @@ class Queue:
                 "not_before=0,finished_at=NULL WHERE id=? AND status='dead'", (job_id,))
             if not cur.rowcount:
                 return False
-            stack = [job_id]
+            if request_id:
+                con.execute("INSERT INTO override_marks VALUES(?,?,1,?)",
+                            (request_id, job_id, self.clock()))
+            revived, stack = [job_id], [job_id]
             while stack:
                 reason = "dependency_failed: %s" % stack.pop()
                 for r in con.execute("SELECT id FROM jobs WHERE reason=?", (reason,)).fetchall():
-                    con.execute("UPDATE jobs SET status='queued',reason=NULL,finished_at=NULL"
-                                " WHERE id=?", (r["id"],))
+                    if con.execute(
+                            "UPDATE jobs SET status='queued',reason=NULL,finished_at=NULL"
+                            " WHERE id=? AND (retry_safe=1 OR started_at IS NULL)",
+                            (r["id"],)).rowcount:
+                        revived.append(r["id"])
                     stack.append(r["id"])
-            # A revived sub-job: its parent must wait for it again if it has not run yet.
-            con.execute(
-                "UPDATE jobs SET status='waiting' WHERE status='queued' AND id="
-                "(SELECT parent_id FROM jobs WHERE id=?)", (job_id,))
-            return True
+            # A parent with an unfinished sub-job waits for it, whichever of the two
+            # was revived, and in whichever order.
+            for revived_id in revived:
+                self._end_outage(con, revived_id)
+                self._await_children(con, revived_id)
+                self._await_children(con, con.execute(
+                    "SELECT parent_id FROM jobs WHERE id=?", (revived_id,)).fetchone()[0])
+            return len(revived)
 
     def _public(self, row):
         job = dict(row)

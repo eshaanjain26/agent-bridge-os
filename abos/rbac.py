@@ -15,8 +15,8 @@ ROLES = {
     "member": {"own", "submit", "report"},
     "viewer": {"read"},
     "worker": {"read", "work", "report"},
-    "operator": {"read", "work", "submit", "audit", "report"},
-    "admin": {"read", "work", "submit", "audit", "admin", "report"},
+    "operator": {"read", "work", "submit", "audit", "report", "approve"},
+    "admin": {"read", "work", "submit", "audit", "admin", "report", "approve"},
 }
 
 
@@ -32,7 +32,7 @@ class Users:
             return {}
         if not isinstance(data, dict) or not all(
                 isinstance(u, dict) and u.get("role") in ROLES and isinstance(u.get("hash"), str)
-                for u in data.values()):
+                and isinstance(u.get("agent", ""), str) for u in data.values()):
             raise ValueError("users.json is damaged")
         return data
 
@@ -49,12 +49,23 @@ class Users:
         except ValueError:
             return True
 
-    def add(self, name, role):
-        """Returns the token. It is shown once and cannot be recovered."""
-        if not re.match(r"^[\w.-]{1,40}$", name or ""):
+    def add(self, name, role, agent=None):
+        """Returns the token. It is shown once and cannot be recovered.
+
+        A worker token acts for one agent only: `agent`, or else the user name."""
+        # fullmatch, not $, which also matches before a final newline
+        if not re.fullmatch(r"[\w.-]{1,40}", name or ""):
             raise ValueError("name must be 1-40 letters, digits, dot, dash or underscore")
         if role not in ROLES:
             raise ValueError("role must be one of: %s" % ", ".join(ROLES))
+        # ABOS_TOKEN acts under this name, and hub data is kept apart by name
+        if name == "owner" and role != "admin":
+            raise ValueError("the name owner is ABOS_TOKEN's, so only an admin may have it")
+        if agent is not None:
+            if role != "worker":
+                raise ValueError("only a worker is bound to an agent")
+            if not re.fullmatch(r"[\w.-]{1,40}", agent):
+                raise ValueError("agent must be 1-40 letters, digits, dot, dash or underscore")
         data = self._load()
         if name in data:
             raise ValueError("user already exists")
@@ -62,6 +73,8 @@ class Users:
             raise ValueError("the first user must be an admin")
         token = "abos_" + secrets.token_urlsafe(32)
         data[name] = {"role": role, "hash": _hash(token)}
+        if agent is not None:
+            data[name]["agent"] = agent
         self._save(data)
         return token
 
@@ -76,6 +89,10 @@ class Users:
 
     def list(self):
         return {name: user["role"] for name, user in self._load().items()}
+
+    def agent_of(self, name):
+        """The one agent this worker may act for."""
+        return self._load()[name].get("agent") or name
 
     def authenticate(self, header):
         """(name, role) for an "Authorization: Bearer ..." value, else None."""
@@ -96,6 +113,26 @@ def _hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def refusal(who, agent=""):
+    """Why this (name, role) may not sign in, else None. For users added before `Users.add`
+    refused their names: each would pass for someone else wherever people are told apart by
+    name. An admin gains nothing that way and may be the only one, so is let in. `agent` is
+    the one a worker acts for."""
+    name, role = who
+    if role == "admin":
+        return None
+    if name.rstrip("\n") == "owner":
+        return ("The name owner is ABOS_TOKEN's. An admin must remove this user and add "
+                "it again under another name.")
+    if name.endswith("\n"):
+        return ("This user name ends in a line break, so it reads as another name. An admin "
+                "must remove this user and add it again without it.")
+    if role == "worker" and agent.endswith("\n"):
+        return ("This worker's agent name ends in a line break, so it reads as another agent. "
+                "An admin must remove this user and add it again without it.")
+    return None
+
+
 def allows(role, permission):
     if permission is None:
         return role in ROLES
@@ -112,6 +149,10 @@ def permission_for(method, path):
         if path.startswith("/api/hub/"):
             return "hub-read"
         return "audit" if path.startswith("/api/audit") else "read"
+    if path in ("/api/needs", "/api/ledger") or re.match(r"^/api/needs/[\w-]+/authorize$", path):
+        return "work"
+    if re.match(r"^/api/needs/[\w-]+/(answer|approve|deny|cancel|retry|override|reassign|pause)$", path):
+        return "approve"
     if path == "/api/hub/trace":
         return "report"
     if path.startswith("/api/hub/worker/"):

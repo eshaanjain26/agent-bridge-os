@@ -2,7 +2,9 @@
 
 Lives in the same SQLite file as the queue, so one file holds the whole history.
 """
+import hashlib
 import json
+import re
 import sqlite3
 import statistics
 import time
@@ -42,6 +44,21 @@ OWN_RUNS = ("SELECT json_extract(payload, '$.hub.run_id') FROM jobs"
             " WHERE json_extract(payload, '$.hub.owner')=?")
 KEEP_DAYS = 30
 MAX_DETAIL = 4000
+MAX_ID = 100    # of a reporter's event id; a longer ext_id is one the hub made, see _own_key
+MARK = 129      # characters _own_key adds to an id
+
+
+def _own_key(ext_id, owner, source):
+    """The ext_id of an event whose id someone else holds: the id, then a mark of whose it is.
+    It is longer than MAX_ID, so no reporter can send it and take that place."""
+    whose = ("%s\0%s" % (source, owner)).encode("utf-8", "surrogatepass")
+    return "%s\x1f%s" % (ext_id, hashlib.sha512(whose).hexdigest())
+
+
+def storable(value):
+    """Text with every lone surrogate made U+FFFD: JSON can spell one, the database cannot hold
+    it. Anything that is not text is returned as it is."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", value) if isinstance(value, str) else value
 
 
 class Trace:
@@ -75,13 +92,30 @@ class Trace:
     def event(self, agent, kind, name="", detail="", job_id=None, run_id=None, source="hub",
               session=None, input_tokens=None, output_tokens=None, ext_id=None, at=None,
               owner=""):
+        """True if this owner and source already have ext_id with other content, so what was
+        passed here is not stored. An id is each owner's own: one that someone else holds is
+        stored all the same, and answered like a new one."""
         # secrets are removed before anything is written
-        self.run("INSERT OR IGNORE INTO events(at,job_id,run_id,agent,source,session,kind,name,"
-                 "detail,input_tokens,output_tokens,ext_id,owner) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                 at or self.clock(), job_id, run_id, str(agent)[:60], source, session,
-                 str(kind)[:40], self.clean(str(name or ""))[:120],
-                 self.clean(str(detail or ""))[:MAX_DETAIL], input_tokens, output_tokens, ext_id,
-                 owner)
+        agent, session, kind, name, detail, ext_id = map(
+            storable, (agent, session, kind, name, detail, ext_id))
+        content = (str(agent)[:60], session, str(kind)[:40], self.clean(str(name or ""))[:120],
+                   self.clean(str(detail or ""))[:MAX_DETAIL], input_tokens, output_tokens)
+        own = _own_key(ext_id, owner, source)
+        row = (at or self.clock(), job_id, run_id, source, owner, *content)
+        # one statement each, so two sends of an id at once still store it once
+        insert = ("INSERT OR IGNORE INTO events(ext_id,at,job_id,run_id,source,owner,agent,session,"
+                  "kind,name,detail,input_tokens,output_tokens) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?"
+                  " WHERE NOT EXISTS(SELECT 1 FROM events WHERE %s)")
+        if self.run(insert % "ext_id=?", ext_id, *row, own):
+            return False
+        # a row from before owners were recorded (NULL) may be this sender's, so it still counts
+        if self.run(insert % "ext_id=? AND (owner IS NULL OR owner=? AND source=?)",
+                    own, *row, ext_id, owner, source):
+            return False
+        held = self.rows("SELECT agent,session,kind,name,detail,input_tokens,output_tokens"
+                         " FROM events WHERE ext_id IN (?,?) AND owner=? AND source=?",
+                         ext_id, own, owner, source)
+        return bool(held) and tuple(held[0].values()) != content
 
     def events(self, job_id=None, run_id=None, session=None, limit=500, owner=None):
         where, value = (("job_id", job_id) if job_id else ("run_id", run_id) if run_id
@@ -92,7 +126,11 @@ class Trace:
             args += [owner] * 3
         sql = "SELECT * FROM events%s ORDER BY id DESC LIMIT ?" % (
             " WHERE " + " AND ".join(clauses) if clauses else "")
-        return self.rows(sql, *args, max(1, min(int(limit), 2000)))[::-1]
+        found = self.rows(sql, *args, max(1, min(int(limit), 2000)))[::-1]
+        for row in found:       # as its sender wrote it: the mark would say the id was taken
+            if row["ext_id"] and len(row["ext_id"]) > MAX_ID:
+                row["ext_id"] = row["ext_id"][:-MARK]
+        return found
 
     def sessions(self, limit=50, owner=None):
         """Work reported by agents that run outside the hub."""

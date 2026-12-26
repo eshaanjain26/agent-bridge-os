@@ -1,5 +1,78 @@
 # Changelog
 
+## Unreleased (needs you)
+
+- Before deploying: a non-admin user named `owner`, which an older build allowed, now gets a
+  403 (web API and A2A), and a worker whose name is not its agent must be added again.
+  See `docs/NEEDS.md`.
+- User and agent names can no longer end in a line break, which let a non-admin be added as
+  `owner` or as an agent's name. Such a non-admin user now gets a 403.
+- The same applies to a worker bound to an agent name ending in a line break, which could
+  file and replace approvals as that agent. Ledger job, type and event ids, vault note ids
+  and links, and hub agent and fallback names can no longer end in a line break either.
+- Failover and reassignment cancel what the earlier agent asked and had not used, and a
+  worker token can only supersede or tombstone ledger events it wrote itself.
+- Needs you page: questions, approvals, blocked agents, failed jobs and unknown outcomes,
+  most urgent first, with a per-job transcript. See `docs/NEEDS.md`.
+- Append-only job event ledger and single-use approvals bound to the exact action.
+- New `approve` permission for admin and operator. Approving, answering and retrying from
+  the inbox need a sign-in.
+- Behaviour change: a dead job that is not retry safe and had started can no longer be
+  requeued by Retry, Retry all failed or `bridgeq requeue`. It needs a confirmed
+  override from the inbox, once, with a reason. `requeue-dead` now also returns `blocked`.
+- `/api/tasks` accepts `retry_safe` (default true). A started task with `false` that does
+  not complete is an unknown outcome: no requeue, failover or manual retry.
+- Cancelling started work that is not retry safe leaves an unknown outcome item.
+- An override interrupted by a crash is settled from what the queue did, instead of
+  leaving the item closed for good.
+- A `retry_safe` value that is not a boolean is now refused instead of read as safe.
+- Approvals and questions are cancelled when the job or task that asked fails or is
+  cancelled.
+- `POST /api/tasks` takes an `idempotency_key`, so a double submit queues one task. The
+  dashboard form sends one.
+- The Command page no longer previews a requeue for a running task that is not retry safe;
+  the edit is refused at once.
+- Behaviour change: a `member` token can report steps to `/api/hub/trace` only under its
+  own user name. `report.py` users with a member token need `--agent <user name>`.
+- Ledger events and transcripts for a job that does not exist are refused.
+- `report.py` sends a waiting event only under the token it was kept with. Events already
+  waiting at upgrade have no mark and are set aside in `spool.jsonl.unbound`, not sent.
+- `report.py` no longer silently removes spool lines it cannot read; after a successful
+  send they are set aside in `spool.jsonl.unreadable` and counted on stderr. Waiting events
+  with no `agent` or `session` are now set aside there too, not deleted.
+- `report.py` no longer deletes or replaces a spool that changed after it was read, such
+  as a line appended or edited by hand during a send,
+  and puts back a line written into it just as it was being swapped.
+  A reporter that writes after the swap writes its line again, and of two waiting copies
+  of an event the later one is sent. A waiting line changed while it was being sent, or one
+  the hub holds with other content under its id, is set aside in `spool.jsonl.edited`, not
+  dropped. `/api/hub/trace` names such ids in `changed`, only for the same owner.
+- `/api/hub/trace`: an event `id` is now each user's own. An event whose `id` another user
+  already held was answered `accepted` and not stored; it is now stored.
+- `/api/hub/trace` no longer answers 500 to an event holding a lone surrogate (it could
+  store part of a batch, and a reporter would resend it forever); it is stored as `U+FFFD`.
+  `report.py` no longer drops a waiting line whose `id` collides with another that way.
+- A lone surrogate no longer makes chat, task, run, worker or requeue requests answer 500.
+  A worker's finished answer holding one was recorded as done while the task stayed leased,
+  to be run again or ended. Stored text and agent settings now hold `U+FFFD` instead.
+- The same for needs, ledger, vault and checkpoint requests. A board task holding one no
+  longer stops the vault mirroring tasks. An approval action holding one is refused, as are
+  ledger payload keys that differ only in one.
+- `bridgeq` stores a lone surrogate as `U+FFFD`. A worker's answer, checkpoint or spawn holding
+  one was lost and the job run again, or ended, with the whole text in the failure reason. A
+  submitted batch or Hermes task holding one in its text was never queued. `show`, `requeue`
+  and `ingress ack` refuse an id that is not valid text instead of crashing.
+- `bridgeq` refuses a job whose agent, lane, idempotency key or dependency holds a lone
+  surrogate, with a one line message (A2A: invalid params). Nothing is queued. These are matched
+  exactly, so they are not rewritten. A Hermes task with such an id is not taken.
+- `bridgeq` refuses JSON keys that differ only in a lone surrogate instead of keeping the last
+  value. A submit is refused; a worker answer counts as a failed attempt. A checkpoint with such
+  keys stops the agent and dead-letters the job (`checkpoint_rejected`) without a retry, which
+  would resume from the older checkpoint and could repeat work.
+- Operator note: inspect a `checkpoint_rejected` job before requeueing it. A requeue, including
+  **Retry all failed**, resumes a retry-safe one from the last good checkpoint and does anything
+  after it again. See "Rejected checkpoints" in `docs/BRIDGEQ.md`.
+
 ## Unreleased
 
 - `member` role: each person sees only their own hub chats, tasks, runs, usage and reports.

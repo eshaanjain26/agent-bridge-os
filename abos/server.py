@@ -18,19 +18,22 @@ from hub import api as hub_api
 from hub.engine import Engine, HubError
 
 from . import command, providers, rbac, validate, vault as context_pool, views
+from .ledger import Conflict, Ledger, LedgerError
+from .needs import Full, Needs, Refused, Unknown
+from .needs_api import Forbidden, Inbox, NotWired
 from .store import ROOT, Store
 from .tasks import TaskError, Tasks
 
 STATIC = os.path.join(ROOT, "static")
 DIAGRAMS = os.path.join(ROOT, "docs", "diagrams")
 PAGES = ("/", "/setup", "/mesh", "/dashboard", "/diagrams", "/context", "/command",
-         "/chat", "/queue", "/team", "/activity", "/monitor", "/audit")
+         "/chat", "/queue", "/team", "/activity", "/monitor", "/audit", "/needs")
 # Static files are an explicit allow list, so a request path is never turned into a file path.
 FILES = {"/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 FILES.update({"/js/%s.js" % name: ("js/%s.js" % name, "text/javascript")
               for name in ("app", "core", "charts", "overview", "setup", "mesh",
                            "dashboard", "diagrams", "context", "command", "chat", "queue",
-                           "team", "activity", "trail", "monitor", "audit")})
+                           "team", "activity", "trail", "monitor", "audit", "needs", "merge")})
 MAX_BODY = 64 * 1024
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
@@ -66,7 +69,7 @@ def update_agent(store, agent_id, body):
                 raise ApiError(400, "enabled must be true or false.")
             cfg["enabled"] = body["enabled"]
         if "model" in body:
-            cfg["model"] = str(body["model"])[:validate.MAX_MODEL]
+            cfg["model"] = hub_api.storable(str(body["model"]))[:validate.MAX_MODEL]
         if "fallbacks" in body:
             problem = validate.chain_problem(body["fallbacks"], agent_id)
             if problem:
@@ -214,6 +217,18 @@ class Handler(BaseHTTPRequestHandler):
             path = self.path.split("?", 1)[0]
             self._check_access(path)
             method(path)
+        except NotWired as error:
+            self._send(501, {"error": str(error), "wired": False})
+        except Forbidden as error:
+            self._send(403, {"error": str(error)})
+        except Unknown as error:
+            self._send(404, {"error": str(error)})
+        except (Conflict, Refused) as error:
+            self._send(409, {"error": str(error)})
+        except Full as error:
+            self._send(429, {"error": str(error)})
+        except LedgerError as error:
+            self._send(400, {"error": str(error)})
         except ApiError as error:
             self._send(error.status, {"error": str(error)})
         except command.CommandError as error:
@@ -221,6 +236,8 @@ class Handler(BaseHTTPRequestHandler):
         except context_pool.VaultError as error:
             self._send(400, {"error": str(error)})
         except TaskError as error:
+            self._send(409, {"error": str(error)})
+        except hub_api.Blocked as error:
             self._send(409, {"error": str(error)})
         except hub_api.NotFound as error:
             self._send(404, {"error": str(error)})
@@ -233,6 +250,7 @@ class Handler(BaseHTTPRequestHandler):
         """Pages and static files stay open. The API needs a token once users exist or
         ABOS_TOKEN is set; ABOS_TOKEN is the owner's token and acts as an admin."""
         self.actor, self.role = "", "admin"
+        self.agent = None               # set for workers only
         users = self.server.users
         if not path.startswith("/api/") or not (users.enabled() or self.server.token):
             return
@@ -244,9 +262,31 @@ class Handler(BaseHTTPRequestHandler):
         who = users.authenticate(header)
         if not who:
             raise ApiError(401, "A valid access token is required.")
+        refused = rbac.refusal(who, users.agent_of(who[0]))
+        if refused:
+            raise ApiError(403, refused)
         if not rbac.allows(who[1], rbac.permission_for(self.command, path)):
             raise ApiError(403, "Your role does not allow this.")
         self.actor, self.role = who
+        if self.role == "worker":
+            self.agent = users.agent_of(self.actor)
+
+    def _only_as(self, agent):
+        """A worker's token cannot act for any other agent."""
+        if self.agent is not None and agent != self.agent:
+            raise ApiError(403, "This token may only act as agent %s." % self.agent)
+
+    def _only_as_holder(self, task_id):
+        task = self.server.store.tasks().get(task_id)
+        if task:                        # an unknown id is refused further on
+            self._only_as(task["agent"])
+
+    def _is_agent_name(self, name):
+        """Whether any agent goes by this name: on the board, in the hub or on a worker token."""
+        users = self.server.users
+        names = set(self.server.store.config()["agents"]) | set(self.server.hub.config.agents())
+        names |= {users.agent_of(user) for user, role in users.list().items() if role == "worker"}
+        return name.casefold() in {agent.casefold() for agent in names}
 
     def _viewer(self):
         """The name hub data is limited to, or None for people who see everything."""
@@ -275,6 +315,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, hub_api.get(self.server.hub, path, urlsplit(self.path).query,
                                                self._viewer()))
         tasks.sweep()
+        if path == "/api/needs" or path.startswith("/api/needs/") or path == "/api/ledger":
+            return self._send(200, self.server.inbox.get(path, urlsplit(self.path).query,
+                                                         self.actor, self.role))
         if path == "/api/health":
             full = views.health(store)
             if self.role == "member":       # the shared board is not theirs to see
@@ -336,6 +379,29 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, path):
         if path.startswith(hub_api.PREFIX):
             body = self._body(hub_api.MAX_BODY)
+            if path.endswith(("/requeue", "/requeue-dead")):
+                # a revived job must not inherit approvals from the run that ended
+                self.server.inbox.void_ended()
+            worker = re.match(r"^/api/hub/worker/(claim|heartbeat|finish)$", path)
+            if worker and worker.group(1) == "claim":
+                self._only_as(body.get("agent"))
+            elif worker:
+                # read as hub.api reads it, so the job checked here is the job acted on
+                job = self.server.hub.queue.get(hub_api.storable(str(body.get("id"))))
+                if job:
+                    self._only_as(job["agent"])
+            elif path == hub_api.PREFIX + "trace":
+                events = body.get("events", [body])
+                for event in events if isinstance(events, list) else []:
+                    if isinstance(event, dict):
+                        self._only_as(event.get("agent"))
+                        # a member reports their own work, never under another agent's name
+                        if self.role == "member" and event.get("agent") != self.actor:
+                            raise ApiError(403, "This token may only report as %s." % self.actor)
+                        if self.role == "member" and self._is_agent_name(self.actor):
+                            raise ApiError(403, "This token may only report as %s, which is also "
+                                           "an agent's name. Ask an admin to rename this user."
+                                           % self.actor)
             status, reply = hub_api.post(self.server.hub, path, body, self.actor, self._viewer())
             route = path[len(hub_api.PREFIX):]
             if route != "trace" and not route.startswith("worker/"):
@@ -346,6 +412,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(status, reply)
         body = self._body()
         store, tasks = self.server.store, self.server.tasks
+        if path == "/api/needs" or path.startswith("/api/needs/") or path == "/api/ledger":
+            if path == "/api/needs" or path.endswith("/authorize"):
+                self._only_as(body.get("agent"))
+            elif path == "/api/ledger" and body.get("agent"):
+                self._only_as(body.get("agent"))
+            status, reply = self.server.inbox.post(path, body, self.actor, self.agent)
+            return self._send(status, reply)
         match = re.match(r"^/api/agents/(\w+)$", path)
         if match:
             return self._send(200, update_agent(store, match.group(1), body))
@@ -353,15 +426,18 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             return self._send(200, key_action(store, match.group(1), match.group(2) or "set", body))
         if path == "/api/tasks":
-            task = tasks.create(body.get("title"), body.get("agent"), body.get("fallbacks"),
-                                body.get("lease_seconds"), body.get("max_attempts"),
-                                brief=body.get("brief", ""))
-            return self._send(201, _public(task))
+            task, created = tasks.create_once(
+                body.get("idempotency_key"), getattr(self, "actor", ""), body.get("title"),
+                body.get("agent"), body.get("fallbacks"), body.get("lease_seconds"),
+                body.get("max_attempts"), brief=body.get("brief", ""),
+                retry_safe=body.get("retry_safe", True))
+            return self._send(201 if created else 200, _public(task))
         if path == "/api/command":
             return self._send(200, command.run(store, tasks, self.server.vault.clean, body,
                                                getattr(self, "actor", "")))
         if path == "/api/claim":
             # the only response that carries a lease id
+            self._only_as(body.get("agent"))
             task = tasks.claim(body.get("agent"))
             reply = {"task": task}
             if task:
@@ -375,7 +451,9 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             task_id, action = match.groups()
             lease = body.get("lease_id")
+            self._only_as_holder(task_id)
             if action == "retry":
+                self.server.inbox.void_ended()
                 task = tasks.retry(task_id)
             elif action == "heartbeat":
                 task = tasks.heartbeat(task_id, lease)
@@ -387,6 +465,7 @@ class Handler(BaseHTTPRequestHandler):
         match = re.match(r"^/api/tasks/([\w-]+)/checkpoint$", path)
         if match:
             # saving progress also renews the lease, and needs the current one
+            self._only_as_holder(match.group(1))
             task = tasks.heartbeat(match.group(1), body.get("lease_id"))
             return self._send(200, self.server.vault.checkpoint(
                 task["id"], task["agent"], body.get("summary"), body.get("next", "")))
@@ -459,6 +538,9 @@ def make_server(port, data_dir=None):
     server.hub = Engine(server.store.dir,
                         lambda name: server.store.secrets().get(name, {}).get("key", ""),
                         lambda text: context_pool.redact(text, known()))
+    ledger = Ledger(os.path.join(store.dir, "needs.db"),
+                    lambda text: context_pool.redact(text, known() + [token]))
+    server.inbox = Inbox(Needs(ledger, store.audit), server.hub, server.tasks)
     return server
 
 

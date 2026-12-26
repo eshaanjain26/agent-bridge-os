@@ -19,11 +19,20 @@ const totals = (m) => el('div', { class: 'grid' },
     count(m.events.retry, 'retries') + ', ' + count(m.events.failover, 'failovers') + ', ' + m.events.failed + ' failed',
     m.events.error || m.events.timeout || m.events.failed ? 'bad' : ''));
 
+// Kept across redraws: sending the same task again reuses its key, so it is queued once.
+let unsent = null;       // { form, key }
+
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  (b) => b.toString(16).padStart(2, '0')).join('');
+
 function newTask(agents) {
   const title = el('input', { id: 'task-title', maxlength: 200, required: true, placeholder: 'What should be done?' });
   const who = el('select', { id: 'task-agent' }, agents.map((a) => el('option', { value: a.id }, a.name)));
   const add = act(async () => {
-    await api('/api/tasks', { title: title.value, agent: who.value });
+    const form = JSON.stringify([title.value, who.value]);
+    if (!unsent || unsent.form !== form) unsent = { form, key: newKey() };
+    await api('/api/tasks', { title: title.value, agent: who.value, idempotency_key: unsent.key });
+    unsent = null;
     title.value = '';
     await refresh();
   });
@@ -49,7 +58,10 @@ function taskList(tasks) {
   const rows = shown.map((t) => [
     trace(t), el('span', {}, t.title + ' ', t.demo ? pill('demo') : null),
     t.requested_agent === t.agent ? t.agent : t.requested_agent + ' \u2192 ' + t.agent,
-    t.status === 'failed'
+    t.outcome_unknown
+      ? el('span', {}, pill(t.status), ' ', el('a', { href: '/needs', title: 'It may already have acted, so Retry is off.' },
+        'Outcome unknown: check it'))
+      : t.status === 'failed'
       ? el('span', {}, pill(t.status), ' ', el('button', { type: 'button', id: 'retry-' + t.id,
         onclick: act(async () => { await api('/api/tasks/' + t.id + '/retry', {}); await refresh(); }) }, 'Retry'))
       : pill(t.status),

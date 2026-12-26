@@ -40,7 +40,7 @@ The orchestrator may answer directly when splitting would not help.
 
 | What happened | What the hub does |
 | --- | --- |
-| Rate limit or provider outage | Fails over to a fallback agent. With none, waits (30s doubling to 15 min) for up to 24 hours. No attempt is used. |
+| Rate limit or provider outage | Fails over to a fallback agent. With none, waits (30s doubling to 15 min) for up to 24 hours of trying; time the router or agent was off does not count. No attempt is used. |
 | Bad key, unknown model, missing tool | Fails over, otherwise moves to the failed list. Fix it, then Retry. |
 | Timeout, crash, empty or cut-off answer | Retries with backoff, on the fallback for the last try. |
 | Server or machine dies mid-task | The lease expires (60s) and the task runs again. |
@@ -82,7 +82,57 @@ From anything else:
 python3 hub/report.py --agent muse --session plan-42 --kind message --detail "Assigned the audit to Hermes"
 ```
 
-If the hub is down, events wait in `~/.agent-bridge/spool.jsonl`. This sends prompts
+If the hub is down, events wait in `~/.agent-bridge/spool.jsonl`. A waiting event is
+sent later only by a reporter using the same token (or also none) as when it was kept,
+so after you change a token, events kept under the old one stay in the file. Events
+kept by an older version carry no sender mark; they are moved to `spool.jsonl.unbound`
+and never sent. Lines that cannot be read (not UTF-8, not a JSON object, or nested too
+deep), and events with no `agent` or `session`, are moved to `spool.jsonl.unreadable`.
+A line that file already holds is not added to it again. To recover a line, fix it and
+append it to `spool.jsonl` with its `id` and `binding` unchanged; it goes with the next
+successful report from the same token. One with no `binding` is moved to
+`spool.jsonl.unbound`; one whose `id` or `binding` no longer match stays in
+`spool.jsonl`, unsent and without a message. An `id` belongs to the user it was sent by: two
+users can use the same one, and each event is stored. The hub keeps the first copy of each, so
+a change to an event it already has is not stored. A user is known by name, so an event sent
+again under another name is stored a second time. A line changed while its report was
+being sent, or one the hub answers it already holds with other content (as after a lost
+reply), is moved to `spool.jsonl.edited`, and the reporter says so. If that file cannot be
+written, the line stays in `spool.jsonl` until it can. To record the correction, report it
+as a new event with `report.py --kind` (it gets a new `id`; the first one stays). A change
+to `at` alone is not noticed: the hub sets its own time when `at` is more than 30 days old
+or ahead of its clock, so `at` cannot show whether a line was changed. The hub compares
+text after removing keys, so if the keys it knows or its rules for them change between a
+lost reply and the retry, a line you did not edit can be moved to `spool.jsonl.edited`
+too. The hub still has the first copy. A hub older than the reporter does not answer
+this, so there a line changed outside its send leaves `spool.jsonl` without a message.
+Of two waiting copies of one `id`, the later one in the file is sent.
+A lone surrogate (half of a `\ud800`-style pair) is stored as `U+FFFD`, by the hub and by
+`report.py`. Ids that differ only in one are therefore one `id` to the hub. If hand-made
+waiting lines collide this way, they are all moved to `spool.jsonl.edited`, including the
+one the hub stored.
+Chats, tasks, runs, agent replies and agent settings are stored the same way, as are
+board tasks, commands, vault notes, needs-you text and ledger events. An approval action is
+not rewritten: one holding a lone surrogate is refused.
+With a token, a waiting event is sent only by a report under the same `--agent` name, so
+one kept under a mistyped name stays in `spool.jsonl` without a message. A worker token is
+never accepted under that name; to recover the event, correct its `agent` in the file and
+leave its `id` and `binding` unchanged.
+An editor takes no lock. If the reporter sees that the file changed while it was working,
+it leaves the file as it is and says so on stderr; a line written into the file at the very
+last instant is put back. Two saves can still lose lines: an editor that replaces the file
+(rather than writing into it) at that instant, and one that stalls part way through writing
+it. If lines are missing after a save, get them back with the editor's undo or local history
+and add them with `>>`, leaving `id` and `binding` unchanged. It cannot help when you save a copy older than the file: events added since
+you opened it are gone. So edit while your agents are idle, or reload the file just before
+you save, and add a line with `>>` rather than in an editor. A `>>` that is held up
+between opening the file and writing can still lose its line while a report rewrites the
+file. If the event does not show in Activity after the next report, run the same `>>` again
+with the same line: the hub stores an `id` once.
+If either file is a link, is not a regular
+file or is over 5 MB, the lines meant for it stay in `spool.jsonl` instead. A full
+`spool.jsonl` keeps no new events. The reporter says so on stderr in both cases. If `spool.jsonl` itself is a link or not a regular file, it is not
+read or written and new offline events are not kept; otherwise it is made 0600. This sends prompts
 and tool inputs to your hub; key-shaped strings are removed first, but do not rely on
 that for secrets.
 
@@ -116,7 +166,7 @@ All under `/api/hub/`. POST needs `Content-Type: application/json` and `X-ABOS: 
 | `POST jobs` | `agent`, `prompt`, optional `title`, `priority`, `retry_safe` |
 | `POST runs` | `goal`, `orchestrator`, `workers`, optional `judge`, `max_rounds` |
 | `POST jobs/{id}/priority`, `cancel`, `requeue` | `priority` for the first |
-| `POST requeue-dead` | optional `agent` |
+| `POST requeue-dead` | optional `agent`. Unknown outcomes are left alone and counted as `blocked`; `requeue` answers 409 for them. `requeued` counts every job brought back: dependents too, even another agent's, and parents that now wait for a sub-job |
 | `POST trace` | `events`: `agent`, `session`, `kind`, `name`, `detail` |
 | `GET state`, `jobs`, `jobs/{id}`, `runs`, `runs/{id}`, `leaderboard`, `sessions`, `activity` | |
 
@@ -142,6 +192,19 @@ Give each person their own token with `python3 -m abos users add <name> member` 
 user must be an `admin`). A member sees only their own chats, tasks, team runs, usage and
 reports, on the Monitor, Chat, Team, Queue and Activity pages. Agents are set up by an admin
 and shared, so a provider's free limit and any paid key are shared too.
+
+Only member tokens are limited this way. `viewer`, `worker`, `operator` and `admin` tokens
+read everyone's prompts, answers and reports, and a `worker` token needs no more than that
+role to do so. Give one only to a machine or person allowed to see all of it.
+
+`ABOS_TOKEN` acts under the name `owner`, so only an admin user may have that name. A user
+of another role who was given it before this rule still shares the data: remove that user.
+
+A member reporting from outside the hub can only report under their own user name:
+`python3 hub/report.py --agent <user name>`. Any other name is refused with 403, and the
+helper says so and drops the event instead of holding it for later. A member whose user name
+is also an agent's name (on the board, in the hub or on a worker token, in any letter case)
+cannot report at all. Rename that user.
 
 ## Limits, credit and long queues
 

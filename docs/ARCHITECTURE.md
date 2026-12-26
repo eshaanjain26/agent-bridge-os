@@ -16,6 +16,7 @@ No framework and no build step. Edit a file, restart `server.py`, reload the pag
 | `hardware.py`, `models.py` | Machine detection, model admission and loading |
 | `adapters.py` | Plugin adapters run by bridgeq workers |
 | `rbac.py`, `export.py`, `backup.py` | Roles, audit export, backups |
+| `ledger.py`, `needs.py`, `needs_api.py` | Job event ledger, needs-you items and approvals (`docs/NEEDS.md`) |
 | `mcp.py`, `a2a.py`, `__main__.py` | Protocol servers and the `python3 -m abos` CLI |
 
 ## Hub (`hub/`)

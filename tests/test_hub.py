@@ -1,5 +1,6 @@
 """The hub: provider failures, failover, outages, team runs, remote workers, visibility."""
 import http.client
+import io
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -237,8 +239,9 @@ class RouterTest(Base):
         self.agent("a", "broken")
         job_id = self.engine.submit("a", "go")
         self.drain()
-        self.now[0] += engine_module.MAX_OUTAGE_S + 10
-        self.drain()
+        for _ in range(engine_module.MAX_OUTAGE_S // engine_module.MAX_BACKOFF_S + 2):
+            self.now[0] += engine_module.MAX_BACKOFF_S
+            self.drain()
         self.assertEqual(self.job(job_id)["status"], "dead")
 
     def test_fatal_error_is_dead_lettered_and_can_be_retried(self):
@@ -379,6 +382,125 @@ class ServerTest(unittest.TestCase):
         rows = self.call("/api/hub/activity?session=s1")[1]
         self.assertEqual([(r["kind"], r["name"]) for r in rows], [("tool", "Edit")] * 2)
         self.assertEqual(self.call("/api/hub/sessions")[1][0]["agent"], "claude")
+
+    def test_a_large_backlog_is_sent_in_parts_the_hub_will_take(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "claude", "session": "big", "kind": "note", "name": "old",
+                 "detail": "\u4e2d" * 4000}     # 24 kB each once encoded
+        for i in range(60):                     # together more than the hub takes in one body
+            report.keep(dict(event, id="old%d" % i), spool, "")
+
+        def stored():
+            return [r["name"] for r in self.call("/api/hub/activity?session=big")[1]]
+
+        for sends in range(1, 11):
+            report.deliver(dict(event, id="new%d" % sends, name="new", detail=""), self.base,
+                           "", spool)
+            self.assertEqual(stored().count("new"), sends)   # never waits for the backlog
+            if not os.path.exists(spool):
+                break
+        self.assertFalse(os.path.exists(spool))
+        self.assertEqual(stored().count("old"), 60)
+
+    def test_a_waiting_event_the_hub_would_refuse_does_not_take_the_batch_with_it(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "claude", "session": "bad", "kind": "note", "name": "old"}
+        report.keep(dict(event, id="no-agent", agent=""), spool, "")
+        report.keep(dict(event, id="no-session", session=""), spool, "")
+        report.keep(dict(event, id="good"), spool, "")
+        report.deliver(dict(event, id="new", name="new"), self.base, "", spool)
+        self.assertEqual([r["name"] for r in self.call("/api/hub/activity?session=bad")[1]],
+                         ["old", "new"])
+        self.assertFalse(os.path.exists(spool))
+
+    def test_a_waiting_event_with_a_huge_field_is_cut_and_sent(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "claude", "session": "long", "kind": "note", "name": "n" * 2_000_000}
+        report.keep(dict(event, id="old"), spool, "")
+        report.deliver(dict(event, id="new", name="new"), self.base, "", spool)
+        self.assertEqual([r["name"] for r in self.call("/api/hub/activity?session=long")[1]],
+                         ["n" * 120, "new"])
+        self.assertFalse(os.path.exists(spool))
+
+    def test_only_a_reply_that_refuses_the_event_itself_drops_it(self):
+        event = {"agent": "claude", "session": "s", "kind": "note", "id": "e"}
+        for code, kept in ((400, False), (413, False), (404, True), (405, True), (408, True),
+                           (429, True)):
+            spool = os.path.join(self.dir, "spool%d.jsonl" % code)
+            error = urllib.error.HTTPError(self.base, code, "no", {}, io.BytesIO(b""))
+            with mock.patch.object(report, "send", side_effect=error):
+                report.deliver(event, self.base, "", spool)
+            self.assertEqual(os.path.exists(spool), kept, code)
+
+    def test_a_new_event_the_hub_refuses_is_not_dropped_silently(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "", "session": "s", "kind": "note", "id": "e"}
+        with mock.patch.object(sys, "stderr", new_callable=io.StringIO) as said:
+            report.deliver(event, self.base, "", spool)
+        self.assertIn("NOT kept: the hub refused it (HTTP 400)", said.getvalue())
+        self.assertFalse(os.path.exists(spool))
+
+    def fail_after(self, stored):
+        """The hub stores this many events of the next batch, then fails."""
+        real, seen = self.server.hub.trace.event, []
+
+        def event(*args, **kwargs):
+            if len(seen) == stored:
+                raise RuntimeError("boom")
+            seen.append(1)
+            real(*args, **kwargs)
+        return mock.patch.object(self.server.hub.trace, "event", event)
+
+    def names(self, session):
+        return [r["name"] for r in self.call("/api/hub/activity?session=" + session)[1]]
+
+    def test_events_with_no_id_are_stored_once_when_a_part_stored_batch_is_resent(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "claude", "session": "noid", "kind": "note"}
+        for name, extra in (("missing", {}), ("empty", {"id": ""}), ("zero", {"id": 0}),
+                            ("none", {"id": None})):
+            report.deliver(dict(event, name=name, **extra), "http://127.0.0.1:9", "", spool)
+        # as a hand-edited spool, and twice over: both are wanted
+        report.keep(dict(event, name="hand"), spool, "")
+        report.keep(dict(event, name="hand"), spool, "")
+        with self.fail_after(6):        # all the waiting ones, not the new one
+            report.deliver(dict(event, name="new"), self.base, "", spool)
+        report.deliver(dict(event, name="later"), self.base, "", spool)
+        self.assertEqual(sorted(self.names("noid")),
+                         sorted(["missing", "empty", "zero", "none", "hand", "hand", "new",
+                                 "later"]))
+        self.assertFalse(os.path.exists(spool))
+
+    def test_writing_ids_leaves_every_other_spool_line_as_it_was(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "claude", "session": "keep", "kind": "note"}
+        report.keep(dict(event, name="theirs"), spool, "other-token")
+        others = (b"not utf-8 \xff\n" + '{"name": "a\u2028b"}\n'.encode() + b"cr\rlf\r\nhalf a li")
+        with open(spool, "ab") as handle:
+            handle.write(others)
+        with open(spool, "rb") as handle:
+            before = handle.read()
+        report.keep(dict(event, name="mine"), spool, "")
+        report.deliver(dict(event, name="new"), "http://127.0.0.1:9", "", spool)
+        with open(spool, "rb") as handle:
+            after = handle.read()
+        self.assertTrue(after.startswith(before + b"\n"), after)
+        mine = json.loads(after[len(before):].split(b"\n")[1])
+        self.assertTrue(mine["id"])
+        self.assertEqual(mine["binding"], report.binding(mine, ""))
+
+    def test_an_event_that_cannot_be_given_an_id_waits_and_is_reported(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "claude", "session": "held", "kind": "note"}
+        report.keep(dict(event, name="old"), spool, "")
+        with mock.patch.object(report, "_replace", side_effect=OSError("disk full")), \
+                mock.patch.object(sys, "stderr", new_callable=io.StringIO) as said:
+            report.deliver(dict(event, name="new"), self.base, "", spool)
+        self.assertIn("1 waiting event(s) with no id not sent", said.getvalue())
+        self.assertEqual(self.names("held"), ["new"])
+        report.deliver(dict(event, name="later"), self.base, "", spool)
+        self.assertEqual(self.names("held"), ["new", "old", "later"])
+        self.assertFalse(os.path.exists(spool))
 
     def test_report_script_never_fails_its_caller(self):
         env = dict(os.environ, HOME=self.dir, ABOS_URL="http://127.0.0.1:9")

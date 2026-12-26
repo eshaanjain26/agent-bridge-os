@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import context, dashboard, worker
 from .ingress import Ingress, from_message
-from .queue import Backpressure, Queue, chunk
+from .queue import Backpressure, Queue, Unstorable, chunk, is_text
 
 ROOT = Path(__file__).resolve().parent.parent
 def load_config(path):
@@ -56,6 +56,11 @@ def main(argv=None):
     d = sub.add_parser("dashboard")
     d.add_argument("--port", type=int, default=8770)
     args = p.parse_args(argv)
+    given = args.id if args.cmd in ("show", "requeue") else \
+        args.target if args.cmd == "ingress" and args.action == "ack" else None
+    if given and not is_text(given):
+        print("bridgeq: that id is not valid text", file=sys.stderr)
+        return 1
 
     config = load_config(args.config)
     if args.cmd == "ingress":     # before Queue(): flag off must not create a db
@@ -72,6 +77,9 @@ def main(argv=None):
         except Backpressure as exc:
             print("backpressure: %s" % exc, file=sys.stderr)
             return 75
+        except Unstorable as exc:
+            print("bridgeq: %s" % exc, file=sys.stderr)
+            return 1
         return 0
     queue = Queue(args.db, config.get("limits"))
 
@@ -86,6 +94,9 @@ def main(argv=None):
         except Backpressure as exc:
             print("backpressure: %s" % exc, file=sys.stderr)
             return 75
+        except Unstorable as exc:
+            print("bridgeq: %s" % exc, file=sys.stderr)
+            return 1
     elif args.cmd == "run":
         if not config.get("agents"):
             p.error("run needs --config with an agents section")
