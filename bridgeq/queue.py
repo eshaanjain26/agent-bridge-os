@@ -259,6 +259,10 @@ class Queue:
                         done[dep] = json.loads(d["result"]) if d["result"] else None
                 if len(done) != len(deps):
                     continue
+                # Rows stored as queued with an open sub-job may never change state
+                # again on their own, so they are caught here.
+                if self._await_children(con, job["id"]):
+                    continue
                 token = uuid.uuid4().hex
                 con.execute(
                     "UPDATE jobs SET status='leased',lease_token=?,lease_owner=?,"
@@ -453,17 +457,27 @@ class Queue:
             "SELECT COUNT(*) FROM jobs WHERE parent_id=? AND status NOT IN ('done','dead')",
             (parent_id,)).fetchone()[0]
         if not open_children:
-            con.execute("UPDATE jobs SET status='queued' WHERE id=? AND status='waiting'",
-                        (parent_id,))
+            if con.execute("UPDATE jobs SET status='queued' WHERE id=? AND status='waiting'",
+                           (parent_id,)).rowcount:
+                self._end_outage(con, parent_id)    # waiting was not outage time
 
     def _await_children(self, con, job_id):
         """A queued job with an unfinished sub-job waits for it instead. A leased
         one is left alone: its attempt may finish, and this is applied if it
-        comes back to the queue."""
-        con.execute(
+        comes back to the queue. True if the job was put to waiting."""
+        return con.execute(
             "UPDATE jobs SET status='waiting' WHERE id=? AND status='queued' AND EXISTS"
             " (SELECT 1 FROM jobs AS child WHERE child.parent_id=jobs.id"
-            " AND child.status NOT IN ('done','dead'))", (job_id,))
+            " AND child.status NOT IN ('done','dead'))", (job_id,)).rowcount == 1
+
+    def _end_outage(self, con, job_id):
+        """Forget when the router first deferred this job, so that the next outage
+        is timed from its own start."""
+        payload = json.loads(con.execute(
+            "SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()["payload"])
+        hub = payload.get("hub") if isinstance(payload, dict) else None
+        if isinstance(hub, dict) and hub.pop("first_deferred", None) is not None:
+            con.execute("UPDATE jobs SET payload=? WHERE id=?", (_dumps(payload), job_id))
 
     def _children(self, con, job_id):
         return [{"id": r["id"], "title": r["title"], "status": r["status"],
@@ -673,6 +687,7 @@ class Queue:
             # A parent with an unfinished sub-job waits for it, whichever of the two
             # was revived, and in whichever order.
             for revived_id in revived:
+                self._end_outage(con, revived_id)
                 self._await_children(con, revived_id)
                 self._await_children(con, con.execute(
                     "SELECT parent_id FROM jobs WHERE id=?", (revived_id,)).fetchone()[0])
