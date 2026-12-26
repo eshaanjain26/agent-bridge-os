@@ -44,6 +44,9 @@
 - `/api/hub/trace` no longer answers 500 to an event holding a lone surrogate (it could
   store part of a batch, and a reporter would resend it forever); it is stored as `U+FFFD`.
   `report.py` no longer drops a waiting line whose `id` collides with another that way.
+- A lone surrogate no longer makes chat, task, run, worker or requeue requests answer 500.
+  A worker's finished answer holding one was recorded as done while the task stayed leased,
+  to be run again or ended. Stored text and agent settings now hold `U+FFFD` instead.
 
 ## Unreleased
 

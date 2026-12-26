@@ -8,7 +8,7 @@ from bridgeq.queue import outcome_unknown
 from . import adapters, prompts
 from .config import PRESETS, ConfigError
 from .engine import HubError, meta
-from .trace import MAX_ID, OWN_JOBS, OWN_RUNS
+from .trace import MAX_ID, OWN_JOBS, OWN_RUNS, storable
 
 PREFIX = "/api/hub/"
 MAX_BODY = 1024 * 1024
@@ -301,8 +301,8 @@ def post(engine, path, body, actor="", viewer=None):
     if route == "trace":
         return 200, _trace(engine, body, actor)
     if route == "requeue-dead":
-        ids = [j["id"] for j in engine.queue.list("dead", body.get("agent"), 500, owner=viewer)
-               if j["reason"] != "canceled"]
+        dead = engine.queue.list("dead", storable(body.get("agent")), 500, owner=viewer)
+        ids = [j["id"] for j in dead if j["reason"] != "canceled"]
         count = sum(engine.queue.requeue(i) for i in reversed(ids))
         engine.wake.set()
         blocked = sum(outcome_unknown(j) for j in map(engine.queue.get, ids))
@@ -338,7 +338,7 @@ def post(engine, path, body, actor="", viewer=None):
                 if not engine.config.delete(name):
                     raise NotFound("Unknown agent.")
                 return 200, {"deleted": True}
-            agent = engine.config.update(name, body)
+            agent = engine.config.update(name, {k: storable(v) for k, v in body.items()})
         except ConfigError as error:
             raise HubError(str(error))
         engine.wake.set()
@@ -352,7 +352,7 @@ def post(engine, path, body, actor="", viewer=None):
 def _worker(engine, action, body):
     if action == "claim":
         return {"job": engine.remote_claim(str(body.get("agent")), body.get("worker") or "remote")}
-    job_id, token = str(body.get("id")), str(body.get("lease_token"))
+    job_id, token = (storable(str(body.get(key))) for key in ("id", "lease_token"))
     if action == "heartbeat":
         steps = body.get("steps")
         return {"ok": engine.remote_heartbeat(job_id, token,

@@ -12,7 +12,7 @@ from bridgeq.queue import Backpressure, Queue
 
 from . import adapters, prompts
 from .config import HubConfig
-from .trace import Trace
+from .trace import Trace, storable
 
 LEASE_S = 60
 BEAT_S = 5.0
@@ -69,12 +69,12 @@ class Engine:
 
     def _spec(self, agent, title, prompt, hub, **extra):
         self.agent(agent)
-        prompt = str(prompt or "").strip()
+        prompt = storable(str(prompt or "").strip())
         if not prompt:
             raise HubError("The message is empty.")
         if len(prompt) > MAX_PROMPT:
             raise HubError("The message is longer than %d characters." % MAX_PROMPT)
-        spec = {"agent": agent, "title": str(title or prompt)[:200],
+        spec = {"agent": agent, "title": storable(str(title or prompt)[:200]),
                 "payload": {"hub": hub, "prompt": prompt},
                 "timeout_s": self.agent(agent)["timeout_s"]}
         spec.update(extra)
@@ -177,8 +177,9 @@ class Engine:
     def succeed(self, job, token, reply, attempt, agent):
         hub = meta(job)
         kind, run_id = hub.get("kind", "task"), hub.get("run_id")
-        text = self.clean(reply.text)
-        if text != reply.text:
+        raw = storable(reply.text)
+        text = self.clean(raw)
+        if text != raw:
             self.trace.event(job["agent"], "security", "secret_redacted",
                              "The reply held something shaped like a key. It was removed.",
                              job["id"], run_id)
@@ -202,6 +203,8 @@ class Engine:
                          if s["agent"] in self.config.agents()]
         elif kind == "judge" and run:
             result.update(prompts.parse_verdict(text))
+            # the verdict is JSON inside the text, so it can spell a surrogate of its own
+            result["feedback"] = storable(result["feedback"])
             self._judged(job, run, result)
         done = self.queue.complete(job["id"], token, result, spawn=spawn)
         if done:
@@ -254,7 +257,7 @@ class Engine:
     def handle_error(self, job, token, error, attempt, agent):
         """Fail over, wait out an outage, retry, or dead-letter."""
         hub, run_id = meta(job), meta(job).get("run_id")
-        name, detail = job["agent"], self.clean(error.detail)
+        name, detail = job["agent"], self.clean(storable(error.detail))
         self.trace.finish(attempt, error.kind, detail)
         self.trace.event(name, "error", error.kind, detail, job["id"], run_id)
         if error.kind == "aborted":
@@ -424,7 +427,7 @@ class Engine:
         if agent["type"] != "remote":
             raise HubError("%s is not a remote agent." % name)
         self.seen[name] = self.clock()
-        job = self.claim(name, agent, str(worker)[:60])
+        job = self.claim(name, agent, storable(str(worker)[:60]))
         if not job:
             return None
         token = job["lease_token"]

@@ -383,7 +383,8 @@ class Handler(BaseHTTPRequestHandler):
             if worker and worker.group(1) == "claim":
                 self._only_as(body.get("agent"))
             elif worker:
-                job = self.server.hub.queue.get(str(body.get("id")))
+                # read as hub.api reads it, so the job checked here is the job acted on
+                job = self.server.hub.queue.get(hub_api.storable(str(body.get("id"))))
                 if job:
                     self._only_as(job["agent"])
             elif path == hub_api.PREFIX + "trace":
