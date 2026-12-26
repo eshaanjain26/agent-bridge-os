@@ -33,7 +33,8 @@
   send they are set aside in `spool.jsonl.unreadable` and counted on stderr. Waiting events
   with no `agent` or `session` are now set aside there too, not deleted.
 - `report.py` no longer deletes or replaces a spool that changed after it was read, such
-  as a line appended or edited by hand during a send.
+  as a line appended or edited by hand during a send,
+  and puts back a line written into it just as it was being swapped.
 
 ## Unreleased
 

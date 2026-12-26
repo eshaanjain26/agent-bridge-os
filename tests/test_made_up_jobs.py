@@ -989,6 +989,43 @@ class SpoolBindingTest(BindingBase):
             self.assertIn("it changed while being rewritten", self.send_nothing())
         self.assertEqual(self.contents(), edited)
 
+    def after_the_check(self, change):
+        """Run `change` between the last check and the unlink or rename."""
+        real = report._check_unchanged
+
+        def check(*args):
+            real(*args)
+            change()
+        return mock.patch.object(report, "_check_unchanged", check)
+
+    def test_a_line_added_between_the_check_and_the_unlink_is_kept(self):
+        report.keep(self.event("old"), self.spool, self.claude)
+        with self.after_the_check(
+                lambda: report.keep(self.event("late"), self.spool, self.claude)):
+            self.send_nothing()
+        self.assertEqual(self.waiting(), ["late"])
+
+    def test_a_reporter_that_cannot_get_the_lock_is_not_renamed_over(self):
+        self.two_waiting()      # "theirs" stays, so the spool is renamed over
+        with mock.patch.object(report, "LOCK_WAIT", 0.05), self.after_the_check(
+                lambda: report.keep(self.event("late"), self.spool, self.claude)):
+            self.send_nothing()
+        self.assertEqual(self.waiting(), ["theirs", "late"])
+        report.deliver(self.event("next"), self.base, self.claude, self.spool)
+        self.assertEqual(self.recorded(), ["late", "next"])     # its mark still holds
+
+    def test_an_edit_in_place_after_the_check_is_kept(self):
+        before = self.two_waiting()
+
+        def edit():
+            with open(self.spool, "r+b") as handle:
+                handle.write(before.replace(b'"theirs"', b'"THEIRS"'))
+            os.utime(self.spool, ns=(0, 0))
+
+        with self.after_the_check(edit):
+            self.send_nothing()
+        self.assertEqual(self.waiting(), ["theirs", "THEIRS"])
+
     def tear(self):
         """A whole waiting event, then half of one, as a killed append leaves it."""
         report.keep(self.event("a1"), self.spool, self.claude)

@@ -99,8 +99,11 @@ one kept under a mistyped name stays in `spool.jsonl` without a message. A worke
 never accepted under that name; to recover the event, correct its `agent` in the file and
 leave its `id` and `binding` unchanged.
 An editor takes no lock. If the reporter sees that the file changed while it was working,
-it leaves the file as it is and says so on stderr; an edit at the very last instant can
-still be lost. It cannot help when you save a copy older than the file: events added since
+it leaves the file as it is and says so on stderr; a line written into the file at the very
+last instant is put back. Two saves can still lose lines: an editor that replaces the file
+(rather than writing into it) at that instant, and one that stalls part way through writing
+it. If lines are missing after a save, get them back with the editor's undo or local history
+and add them with `>>`, leaving `id` and `binding` unchanged. It cannot help when you save a copy older than the file: events added since
 you opened it are gone. So edit while your agents are idle, or reload the file just before
 you save, and add a line with `>>` rather than in an editor.
 If either file is a link, is not a regular

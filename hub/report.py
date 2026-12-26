@@ -261,12 +261,13 @@ def _give_ids(spool, token):
                 return
             fd, seen = _open_private(spool, os.O_RDONLY)
             lines = _lines(fd)
+            had = set(lines)
             for index, line in enumerate(lines):
                 if _lacks_id(line, token):
                     old = dict(_parse(line), id=uuid.uuid4().hex)
                     del old["binding"]
                     lines[index] = json.dumps(dict(old, binding=binding(old, token)))
-            _replace(spool, lines, seen)
+            _replace(spool, lines, seen, had)
     except FileNotFoundError:
         pass            # another sender already emptied it
     except OSError as error:
@@ -280,7 +281,9 @@ def _clear_sent(spool, taken, unmarked, unusable):
     be read, or is `unusable` (no agent or session). Only blank lines are discarded."""
     fd, seen = _open_private(spool, os.O_RDONLY)
     rest, aside, unreadable = [], [], []
-    for line in _lines(fd):
+    lines = _lines(fd)
+    had = set(lines)
+    for line in lines:
         if line in unmarked:
             aside.append(line)
         elif line in taken:
@@ -303,15 +306,15 @@ def _clear_sent(spool, taken, unmarked, unusable):
         else:
             print("report: set aside %d %s in %s" % (len(lines), what, path), file=sys.stderr)
     if rest:
-        _replace(spool, rest, seen)
+        _replace(spool, rest, seen, had)
     elif seen.st_size:      # read empty, it may be part way through an editor's save
-        _check_unchanged(spool, seen)
-        os.unlink(spool)
+        with _removing(spool, seen, had):
+            os.unlink(spool)
 
 
-def _replace(spool, lines, seen):
+def _replace(spool, lines, seen, had):
     """Call with the lock held. Swap in a whole new spool, so that dying part way leaves
-    the old one. `seen` is the stat of the spool that `lines` came from."""
+    the old one. `seen` is the stat of the spool that was read and `had` its lines."""
     temp = spool + ".tmp"
     with contextlib.suppress(FileNotFoundError):
         os.unlink(temp)     # left by a sender that was killed; the lock makes it ours
@@ -323,8 +326,8 @@ def _replace(spool, lines, seen):
             handle.write("\n".join(lines) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
-        _check_unchanged(spool, seen)
-        os.replace(temp, spool)
+        with _removing(spool, seen, had):
+            os.replace(temp, spool)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temp)
@@ -339,6 +342,31 @@ def _check_unchanged(spool, seen):
             now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) != (
             seen.st_dev, seen.st_ino, seen.st_size, seen.st_mtime_ns):
         raise OSError("it changed while being rewritten")
+
+
+@contextlib.contextmanager
+def _removing(spool, seen, had):
+    """Around the replace or unlink that drops the old spool. No check can cover the instant
+    after it, so the old file is held open and read once more afterwards: a line written into
+    it since `had` was read goes back into the spool."""
+    try:
+        fd = _open_private(spool, os.O_RDONLY)[0]
+    except OSError:
+        _check_unchanged(spool, seen)       # a link put in its place: say that it changed
+        raise
+    with os.fdopen(fd, encoding="utf-8", errors="surrogateescape", newline="") as old:
+        _check_unchanged(spool, seen)
+        yield
+        try:
+            now = os.fstat(old.fileno())
+            if (now.st_size, now.st_mtime_ns) == (seen.st_size, seen.st_mtime_ns):
+                return
+            late = [line for line in old.read().split("\n") if line.strip() and line not in had]
+            if late and not _append(late, spool):
+                raise OSError("it is full")
+        except OSError as error:        # the spool is already swapped: do not say otherwise
+            print("report: line(s) written to %s during a rewrite were NOT kept (%s)"
+                  % (spool, error.strerror or error), file=sys.stderr)
 
 
 def _is_event(line):
