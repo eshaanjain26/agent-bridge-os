@@ -92,8 +92,10 @@ A line that file already holds is not added to it again. To recover a line, fix 
 append it to `spool.jsonl` with its `id` and `binding` unchanged; it goes with the next
 successful report from the same token. One with no `binding` is moved to
 `spool.jsonl.unbound`; one whose `id` or `binding` no longer match stays in
-`spool.jsonl`, unsent and without a message. The hub keeps the first copy of an `id`, so
-a change to an event it already has is not stored. A line changed while its report was
+`spool.jsonl`, unsent and without a message. An `id` belongs to the user it was sent by: two
+users can use the same one, and each event is stored. The hub keeps the first copy of each, so
+a change to an event it already has is not stored. A user is known by name, so an event sent
+again under another name is stored a second time. A line changed while its report was
 being sent, or one the hub answers it already holds with other content (as after a lost
 reply), is moved to `spool.jsonl.edited`, and the reporter says so. If that file cannot be
 written, the line stays in `spool.jsonl` until it can. To record the correction, report it

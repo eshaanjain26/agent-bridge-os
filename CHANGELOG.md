@@ -39,6 +39,8 @@
   of an event the later one is sent. A waiting line changed while it was being sent, or one
   the hub holds with other content under its id, is set aside in `spool.jsonl.edited`, not
   dropped. `/api/hub/trace` names such ids in `changed`, only for the same owner.
+- `/api/hub/trace`: an event `id` is now each user's own. An event whose `id` another user
+  already held was answered `accepted` and not stored; it is now stored.
 
 ## Unreleased
 

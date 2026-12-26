@@ -1161,6 +1161,84 @@ class SpoolBindingTest(BindingBase):
         self.assertEqual(self.set_aside_details(), ["corrected"])
         self.assertFalse(os.path.exists(self.spool))
 
+    def post_as(self, token, detail, ident="old"):
+        event = dict(self.event("old"), id=ident, detail=detail)
+        return self.call("/api/hub/trace", {"events": [event]}, token=token)[1]
+
+    def rows(self):
+        return [(r["owner"], r["ext_id"], r["detail"])
+                for r in self.hub.trace.events(session="s1")]
+
+    def test_an_id_another_sender_holds_is_stored_and_answered_like_a_new_one(self):
+        second, third = self.bound("w3", "claude"), self.bound("w4", "claude")
+        self.post_as(self.claude, "first")
+        fresh = self.post_as(second, "unrelated", "unused")
+        for token, detail in ((second, "second"), (third, "third")):
+            self.assertEqual(self.post_as(token, detail), fresh)
+        self.assertEqual(self.rows(), [("w1", "old", "first"), ("w3", "unused", "unrelated"),
+                                       ("w3", "old", "second"), ("w4", "old", "third")])
+
+    def test_each_sender_of_a_shared_id_keeps_its_own_first_copy(self):
+        second = self.bound("w3", "claude")
+        self.post_as(self.claude, "first")
+        self.post_as(second, "second")
+        for token, detail in ((self.claude, "first"), (second, "second")):
+            self.assertNotIn("changed", self.post_as(token, detail))
+            self.assertEqual(self.post_as(token, "corrected")["changed"], ["old"])
+        self.assertEqual(self.recorded(), ["first", "second"])
+
+    def test_a_shared_id_is_stored_once_after_its_first_holder_is_gone(self):
+        second = self.bound("w3", "claude")
+        self.post_as(self.claude, "first")
+        self.post_as(second, "second")
+        self.hub.trace.run("DELETE FROM events WHERE owner='w1'")     # as pruning does
+        self.assertNotIn("changed", self.post_as(second, "second"))
+        self.assertEqual(self.post_as(second, "corrected")["changed"], ["old"])
+        self.assertEqual(self.rows(), [("w3", "old", "second")])
+
+    def test_no_sender_can_take_the_place_the_hub_keeps_for_another(self):
+        second, third = self.bound("w3", "claude"), self.bound("w4", "claude")
+        self.post_as(self.claude, "first")
+        self.post_as(second, "second")
+        stored = self.hub.trace.rows("SELECT ext_id FROM events WHERE owner='w3'")[0]["ext_id"]
+        self.hub.trace.run("DELETE FROM events WHERE owner='w3'")
+        self.post_as(third, "squat", stored)
+        self.assertNotIn("changed", self.post_as(second, "second"))
+        self.assertIn(("w3", "old", "second"), self.rows())
+
+    def test_a_longest_id_that_is_shared_reads_back_whole(self):
+        second, ident = self.bound("w3", "claude"), "x" * 100
+        self.post_as(self.claude, "first", ident)
+        self.post_as(second, "second", ident)
+        self.assertEqual(self.post_as(second, "corrected", ident)["changed"], [ident])
+        self.assertEqual([r[1] for r in self.rows()], [ident, ident])
+
+    def test_a_row_stored_before_senders_were_recorded_is_not_stored_again(self):
+        self.post_as(self.claude, "first")
+        self.hub.trace.run("UPDATE events SET owner=NULL")
+        self.assertNotIn("changed", self.post_as(self.claude, "first"))
+        self.assertEqual(self.recorded(), ["first"])
+
+    def test_sends_of_a_shared_id_at_once_store_it_once(self):
+        def send():
+            self.hub.trace.event("claude", "note", detail="second", source="external",
+                                 session="s1", owner="w3", ext_id="old")
+        self.post_as(self.claude, "first")
+        threads = [threading.Thread(target=send) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(self.recorded(), ["first", "second"])
+
+    def test_a_waiting_line_with_a_shared_id_is_delivered_once(self):
+        second = self.bound("w3", "claude")
+        self.post_as(second, "theirs")
+        self.lose_the_reply()               # self.claude's own "old", stored, reply lost
+        self.assertEqual(self.send_next(), "")
+        self.assertEqual(self.recorded(), ["next", "theirs", "typo"])
+        self.assertFalse(os.path.exists(self.spool))
+
     def test_the_hub_names_a_changed_repeat_only_to_its_sender(self):
         def post(token, detail):
             event = dict(self.event("old"), detail=detail)
@@ -1171,7 +1249,7 @@ class SpoolBindingTest(BindingBase):
         self.assertNotIn("changed", post(self.claude, "typo"))
         self.assertNotIn("changed", post(other, "corrected"))
         self.assertEqual(post(self.claude, "corrected")["changed"], ["old"])
-        self.assertEqual(self.recorded(), ["typo"])
+        self.assertEqual(self.recorded(), ["corrected", "typo"])    # one each; w1's is unchanged
 
     def tear(self):
         """A whole waiting event, then half of one, as a killed append leaves it."""

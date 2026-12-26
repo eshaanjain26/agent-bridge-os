@@ -8,7 +8,7 @@ from bridgeq.queue import outcome_unknown
 from . import adapters, prompts
 from .config import PRESETS, ConfigError
 from .engine import HubError, meta
-from .trace import OWN_JOBS, OWN_RUNS
+from .trace import MAX_ID, OWN_JOBS, OWN_RUNS
 
 PREFIX = "/api/hub/"
 MAX_BODY = 1024 * 1024
@@ -268,7 +268,7 @@ def _trace(engine, body, owner=""):
                 tokens[name] = value
         at = event.get("at")
         now = engine.clock()
-        ext_id = str(event["id"])[:100] if event.get("id") else None
+        ext_id = str(event["id"])[:MAX_ID] if event.get("id") else None
         if engine.trace.event(
                 event["agent"], event.get("kind") or "note", event.get("name"),
                 event.get("detail"), source="external", session=str(event["session"])[:100],
