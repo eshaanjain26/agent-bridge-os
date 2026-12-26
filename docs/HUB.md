@@ -40,7 +40,7 @@ The orchestrator may answer directly when splitting would not help.
 
 | What happened | What the hub does |
 | --- | --- |
-| Rate limit or provider outage | Fails over to a fallback agent. With none, waits (30s doubling to 15 min) for up to 24 hours. No attempt is used. |
+| Rate limit or provider outage | Fails over to a fallback agent. With none, waits (30s doubling to 15 min) for up to 24 hours of trying; time the router or agent was off does not count. No attempt is used. |
 | Bad key, unknown model, missing tool | Fails over, otherwise moves to the failed list. Fix it, then Retry. |
 | Timeout, crash, empty or cut-off answer | Retries with backoff, on the fallback for the last try. |
 | Server or machine dies mid-task | The lease expires (60s) and the task runs again. |

@@ -275,17 +275,26 @@ class Engine:
         if other and job["retry_safe"] and (outage or error.kind == "fatal" or last_try):
             payload = dict(job["payload"] or {})
             payload["hub"] = dict(hub, tried=tried, deferrals=0)
+            payload["hub"].pop("first_deferred", None)    # another agent, another outage
+            payload["hub"].pop("retry_due", None)
             if self.queue.reassign(job["id"], token, other, payload, detail):
                 self.trace.event(other, "failover", name, detail, job["id"], run_id)
                 self.wake.set()
                 return
         if outage:
-            since = hub.get("first_deferred") or self.clock()
-            if self.clock() - since > MAX_OUTAGE_S:
+            now = self.clock()
+            since = hub.get("first_deferred") or now
+            # Long past due means nobody was trying (router off, agent disabled, long queue).
+            # Allow one full backoff and one attempt; the rest is not outage time.
+            # Jobs deferred by an older version have only not_before to say when they were due.
+            due = max(hub.get("retry_due") or job["not_before"], since)
+            since += max(0, now - due - MAX_BACKOFF_S - job["timeout_s"])
+            if now - since > MAX_OUTAGE_S:
                 self.queue.fail(job["id"], token, "outage_too_long: %s" % detail, retry=False)
                 return
             payload = dict(job["payload"] or {})
-            payload["hub"] = dict(hub, deferrals=deferrals + 1, first_deferred=since)
+            payload["hub"] = dict(hub, deferrals=deferrals + 1, first_deferred=since,
+                                  retry_due=now + delay)
             self.queue.defer(job["id"], token, delay, payload, detail)
             self.trace.event(name, "deferred", "", "retrying in %ds" % delay, job["id"], run_id)
         elif error.kind == "fatal":

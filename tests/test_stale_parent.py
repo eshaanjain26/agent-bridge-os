@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_hub  # noqa: E402
 from bridgeq.queue import Queue  # noqa: E402
-from hub.engine import MAX_OUTAGE_S  # noqa: E402
+from hub.engine import MAX_BACKOFF_S, MAX_OUTAGE_S  # noqa: E402
 from test_parent_sub_job_retry import Base  # noqa: E402
 
 
@@ -125,6 +125,11 @@ class StoredQueuedParentTest(StaleBase):
 
 
 class OutageTimerTest(test_hub.Base):
+    def outage_past_the_limit(self):
+        for _ in range(MAX_OUTAGE_S // MAX_BACKOFF_S + 2):
+            self.now[0] += MAX_BACKOFF_S
+            self.drain()
+
     def deferred(self):
         self.agent("a", "broken")
         job_id = self.engine.submit("a", "go")
@@ -147,14 +152,12 @@ class OutageTimerTest(test_hub.Base):
         self.assertTrue(q.complete(job["id"], job["lease_token"], {}))
         self.drain()                    # one more outage, the first one since
         self.assertEqual(self.job(job_id)["status"], "queued", self.job(job_id)["reason"])
-        self.now[0] += MAX_OUTAGE_S + 10
-        self.drain()                    # the new window still ends
+        self.outage_past_the_limit()    # the new window still ends
         self.assertEqual(self.job(job_id)["status"], "dead")
 
     def test_a_retry_by_hand_gets_a_new_window(self):
         job_id = self.deferred()
-        self.now[0] += MAX_OUTAGE_S
-        self.drain()
+        self.outage_past_the_limit()
         self.assertEqual(self.job(job_id)["status"], "dead")
         self.now[0] += 3600
         self.assertTrue(self.engine.queue.requeue(job_id))

@@ -435,6 +435,7 @@ class Queue:
             "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
             "attempts=attempts-?,continuations=continuations+? WHERE id=?",
             (self.clock() + wait, _text(reason), int(resumed), int(resumed and not free), job["id"]))
+        self._end_outage(con, job["id"])    # not an outage failure: any outage is over
         self._await_children(con, job["id"])
 
     def _kill(self, con, job_id, reason):
@@ -477,6 +478,7 @@ class Queue:
             "SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()["payload"])
         hub = payload.get("hub") if isinstance(payload, dict) else None
         if isinstance(hub, dict) and hub.pop("first_deferred", None) is not None:
+            hub.pop("retry_due", None)
             con.execute("UPDATE jobs SET payload=? WHERE id=?", (_dumps(payload), job_id))
 
     def _children(self, con, job_id):

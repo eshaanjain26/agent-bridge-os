@@ -211,8 +211,9 @@ class RouterTest(Base):
         self.agent("a", "broken")
         job_id = self.engine.submit("a", "go")
         self.drain()
-        self.now[0] += engine_module.MAX_OUTAGE_S + 10
-        self.drain()
+        for _ in range(engine_module.MAX_OUTAGE_S // engine_module.MAX_BACKOFF_S + 2):
+            self.now[0] += engine_module.MAX_BACKOFF_S
+            self.drain()
         self.assertEqual(self.job(job_id)["status"], "dead")
 
     def test_fatal_error_is_dead_lettered_and_can_be_retried(self):
