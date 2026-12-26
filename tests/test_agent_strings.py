@@ -32,7 +32,7 @@ class AgentStringTest(Base):
         self.assertEqual(self.call("/api/ledger?job=job-1")[1]["events"], [])
 
     def test_any_visible_name_is_still_allowed(self):
-        """Pinned: which names count as the same agent is the owner's decision."""
+        """Policy: look-alike names are allowed, with no refusal and no warning."""
         self.seed_job()
         for number, agent in enumerate(("claude", "Claude", "Claude Code", "cl\u0430ude",
                                         "someone.else")):

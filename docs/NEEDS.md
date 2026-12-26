@@ -46,6 +46,11 @@ agent has to fetch its item and, for an approval, call `authorize` before acting
 - Hub history is kept by user name. Removing a user and adding the same name again, which
   is how a token is replaced, gives the new token that history. Use a new name for a new
   person. Names differing in case or in look-alike letters are different users.
+- Look-alike names are allowed on purpose: `Owner`, `OWNER`, or `owner` spelled with a
+  Cyrillic or fullwidth letter is an ordinary name, with no refusal and no warning. Check
+  `users list` before trusting a name by eye. Still refused: a non-admin named exactly
+  `owner`, and names with line breaks, hidden characters or padding. One rule does ignore
+  letter case: a member named like an agent cannot report traces (see `docs/HUB.md`).
 - When a job succeeds, fails or is cancelled, its unused approvals and unanswered
   questions are cancelled.
 - When a job fails over or is reassigned, the same happens to what the earlier agent
