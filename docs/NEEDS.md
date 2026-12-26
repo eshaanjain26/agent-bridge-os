@@ -34,6 +34,9 @@ agent has to fetch its item and, for an approval, call `authorize` before acting
   `python3 -m abos users add <name> worker <agent>`, or else the user name. Claiming,
   acking, finishing, asking or authorizing as another agent is a 403. Workers added
   before this rule, whose name is not their agent, must be removed and added again.
+- Only an admin may be named `owner`, which is `ABOS_TOKEN`'s name. An older build
+  allowed any role. Such a user now gets a 403 everywhere: remove it
+  (`python3 -m abos users remove owner`) and add it again under another name.
 - When a job succeeds, fails or is cancelled, its unused approvals and unanswered
   questions are cancelled.
 - When a job fails over or is reassigned, the same happens to what the earlier agent

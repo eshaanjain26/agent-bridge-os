@@ -112,6 +112,16 @@ def _hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def borrows_owner(who):
+    """A non-admin named owner, added before `Users.add` refused it, would pass for
+    ABOS_TOKEN's owner wherever people are told apart by name."""
+    return who[0] == "owner" and who[1] != "admin"
+
+
+BORROWS_OWNER = ("The name owner is ABOS_TOKEN's. An admin must remove this user and add "
+                 "it again under another name.")
+
+
 def allows(role, permission):
     if permission is None:
         return role in ROLES

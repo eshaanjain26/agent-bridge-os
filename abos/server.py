@@ -262,6 +262,8 @@ class Handler(BaseHTTPRequestHandler):
         who = users.authenticate(header)
         if not who:
             raise ApiError(401, "A valid access token is required.")
+        if rbac.borrows_owner(who):
+            raise ApiError(403, rbac.BORROWS_OWNER)
         if not rbac.allows(who[1], rbac.permission_for(self.command, path)):
             raise ApiError(403, "Your role does not allow this.")
         self.actor, self.role = who

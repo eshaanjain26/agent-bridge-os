@@ -2,6 +2,9 @@
 
 ## Unreleased (needs you)
 
+- Before deploying: a non-admin user named `owner`, which an older build allowed, now gets a
+  403 (web API and A2A), and a worker whose name is not its agent must be added again.
+  See `docs/NEEDS.md`.
 - Failover and reassignment cancel what the earlier agent asked and had not used, and a
   worker token can only supersede or tombstone ledger events it wrote itself.
 - Needs you page: questions, approvals, blocked agents, failed jobs and unknown outcomes,
