@@ -24,6 +24,9 @@
   dashboard form sends one.
 - The Command page no longer previews a requeue for a running task that is not retry safe;
   the edit is refused at once.
+- Behaviour change: a `member` token can report steps to `/api/hub/trace` only under its
+  own user name. `report.py` users with a member token need `--agent <user name>`.
+- Ledger events and transcripts for a job that does not exist are refused.
 
 ## Unreleased
 

@@ -150,6 +150,10 @@ class HubHandoffTest(HandoffBase):
 
 
 class LedgerOwnershipTest(HandoffBase):
+    def setUp(self):
+        super().setUp()
+        self.seed_job()
+
     def post(self, token=None, **event):
         return self.call("/api/ledger", dict({"job_id": "job-1", "type": "checkpoint"}, **event),
                          token)

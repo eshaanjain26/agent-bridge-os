@@ -45,8 +45,8 @@ class MemberTest(unittest.TestCase):
         job = self.call("alice", "/api/hub/chat", {"agent": "demo", "text": "alice secret"})[1]["id"]
         run = self.call("alice", "/api/hub/runs", {"goal": "alice goal", "orchestrator": "demo",
                                                  "workers": ["demo"]})[1]["id"]
-        self.call("alice", "/api/hub/trace", {"agent": "cli", "session": "s1", "kind": "note",
-                                            "detail": "alice session"})
+        self.assertEqual(self.call("alice", "/api/hub/trace", {
+            "agent": "alice", "session": "s1", "kind": "note", "detail": "alice session"})[0], 200)
         self.drain()
         for path in ("/api/hub/jobs", "/api/hub/runs", "/api/hub/sessions", "/api/hub/activity",
                      "/api/hub/chat/demo", "/api/hub/state", "/api/hub/leaderboard",
@@ -76,6 +76,20 @@ class MemberTest(unittest.TestCase):
             self.assertEqual(self.call("alice", path, {"agent": "demo"})[0], 403, path)
         self.assertEqual(self.call("alice", "/api/me")[1],
                          {"name": "alice", "role": "member", "sign_in": True})
+
+    def test_members_report_only_under_their_own_name(self):
+        def step(agent, **extra):
+            return dict({"agent": agent, "session": "s", "kind": "error",
+                         "detail": "made up"}, **extra)
+        for body in (step("demo"), step("claude"), step("bob"), step("Alice"),
+                     step(["alice"]), {"session": "s"},
+                     {"events": [step("alice"), step("demo")]}):
+            self.assertEqual(self.call("alice", "/api/hub/trace", body)[0], 403, body)
+        # a refused batch records nothing, not even its honest half
+        self.assertEqual(self.server.hub.trace.events(), [])
+        self.assertEqual(self.call("alice", "/api/hub/trace", step("alice"))[0], 200)
+        self.assertEqual(self.call("root", "/api/hub/trace", step("demo"))[0], 200)
+        self.assertEqual([e["agent"] for e in self.server.hub.trace.events()], ["alice", "demo"])
 
     def test_actions_are_audited_without_their_text(self):
         self.call("alice", "/api/hub/chat", {"agent": "demo", "text": "do not log this"})

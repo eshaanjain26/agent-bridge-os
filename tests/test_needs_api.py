@@ -192,6 +192,7 @@ class ApiTest(Base):
 
     def test_ledger_post_rules(self):
         bot = self.user("bot", "worker")
+        self.seed_job()
         post = {"job_id": "job-1", "type": "checkpoint", "event_id": "e1", "actor": "owner",
                 "payload": {"note": "used " + OWNER + " and " + bot}}
         status, event = self.call("/api/ledger", post, bot)
@@ -203,6 +204,50 @@ class ApiTest(Base):
         for forged in ("decision.approved", "needs.created"):
             self.assertEqual(self.call("/api/ledger", dict(post, type=forged, event_id="e2"),
                                        bot)[0], 403)
+
+
+class LedgerExistenceTest(Base):
+    def post(self, job_id, **extra):
+        return self.call("/api/ledger", dict({"job_id": job_id, "type": "checkpoint"}, **extra))
+
+    def read(self, job_id):
+        return self.call("/api/ledger?job=" + job_id)
+
+    def test_a_made_up_job_gets_no_event_and_no_transcript(self):
+        self.seed_job()
+        head = self.server.inbox.ledger.head()
+        for job_id in ("job-2", "agent:nobody"):
+            for status, reply in (self.post(job_id), self.read(job_id)):
+                self.assertEqual((status, reply["error"]), (400, "Unknown job."), job_id)
+        self.assertEqual(self.server.inbox.ledger.head(), head)
+
+    def test_malformed_ids_are_refused_not_crashed_on(self):
+        for job_id in (None, "", 7, ["job-1"], {"id": "job-1"}, "two words"):
+            status, reply = self.post(job_id)
+            self.assertEqual(status, 400, (job_id, reply))
+
+    def test_hub_jobs_and_tasks_both_count(self):
+        server.update_agent(self.server.store, "claude", {"enabled": True})
+        self.seed_job()
+        for job_id in ("job-1", self.tasks.create("t", "claude")["id"]):
+            self.assertEqual(self.read(job_id)[0], 200)
+            self.assertEqual(self.post(job_id)[0], 201)
+
+    def test_history_of_a_job_that_is_gone_stays_readable_and_removable(self):
+        self.seed_job()
+        self.assertEqual(self.post("job-1", event_id="e1")[0], 201)
+        with self.hub.queue._tx() as con:
+            con.execute("DELETE FROM jobs WHERE id='job-1'")
+        self.assertEqual(self.post("job-1")[0], 400)        # nothing new for it
+        self.assertEqual(self.post("job-1", type="tombstone", supersedes="e1")[0], 201)
+        status, reply = self.read("job-1")
+        self.assertEqual((status, len(reply["events"])), (200, 2))
+
+    def test_a_marker_cannot_invent_a_job(self):
+        for kind in ("tombstone", "superseded"):
+            for extra in ({}, {"supersedes": "nothing"}):
+                self.assertEqual(self.post("job-2", type=kind, **extra)[0], 400, (kind, extra))
+        self.assertEqual(self.server.inbox.ledger.head(), 0)
 
 
 class OpenLoopbackTest(Base):

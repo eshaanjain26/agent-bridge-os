@@ -101,6 +101,7 @@ class NeedsBindingTest(BindingBase):
 
     def test_cannot_write_ledger_events_as_another_agent(self):
         post = {"job_id": "job-1", "type": "checkpoint", "event_id": "e1", "agent": "claude"}
+        self.seed_job()
         self.assertEqual(self.call("/api/ledger", post, self.codex)[0], 403)
         self.assertEqual(self.call("/api/ledger", post, self.claude)[0], 201)
 

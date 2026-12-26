@@ -119,6 +119,10 @@ Writes need the `X-ABOS: 1` header, like the rest of the API.
 
 ## Ledger rules
 
+- A ledger event needs a job or task that exists. `superseded` and `tombstone` need
+  their target event instead, so history stays removable after its job is gone.
+- A transcript needs a job or task that exists or has recorded history. Anything else
+  is refused as an unknown job.
 - `seq` only goes up. Rows cannot be updated or deleted, and each is chained by hash.
 - Corrections are `superseded` events and removals are `tombstone` events. Decision
   history cannot be superseded.
@@ -135,7 +139,8 @@ Writes need the `X-ABOS: 1` header, like the rest of the API.
 - Queue and task history is shown beside the ledger in a transcript. It is not
   copied into it.
 - The hash chain detects edits, not someone who can rewrite the whole file.
-- Any `worker` token can act as any agent name. Tokens are not bound to agents.
+- A `worker` token acts for one agent only. The owner, admin and operator tokens can
+  name any agent.
 - Items are refreshed when the inbox is read. Nothing notifies you.
 - Tasks are retry safe unless the caller says otherwise, including ones created
   before the flag existed.

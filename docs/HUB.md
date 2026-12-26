@@ -142,3 +142,7 @@ Give each person their own token with `python3 -m abos users add <name> member` 
 user must be an `admin`). A member sees only their own chats, tasks, team runs, usage and
 reports, on the Monitor, Chat, Team, Queue and Activity pages. Agents are set up by an admin
 and shared, so a provider's free limit and any paid key are shared too.
+
+A member reporting from outside the hub can only report under their own user name:
+`python3 hub/report.py --agent <user name>`. Any other name is refused with 403. Do not give
+a member the same name as an agent.

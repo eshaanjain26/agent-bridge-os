@@ -14,7 +14,7 @@ from hub import api as hub_api
 from hub.engine import meta
 
 from . import tasks as task_rules
-from .ledger import RESERVED, Conflict, LedgerError
+from .ledger import MARKERS, RESERVED, Conflict, LedgerError
 from .needs import NeedsError
 
 SCAN = 500              # more dead jobs than this and the snapshot is incomplete
@@ -261,10 +261,14 @@ class Inbox:
         if not job_id or not str(after).isdigit():
             raise LedgerError("Give a job, and after as a whole number.")
         clean = self.ledger.clean
+        traced = self.engine.trace.events(job_id=job_id)
+        task = self.tasks.store.tasks().get(job_id)
+        # history outlives the job, so any record of it counts
+        if not (self._exists(job_id) or traced or self.ledger.events(job_id, limit=1)):
+            raise NeedsError("Unknown job.")
         steps = [{"id": "hub-%d" % s["id"], "at": s["at"], "type": s["kind"], "agent": s["agent"],
                   "text": clean(("%s %s" % (s["name"] or "", s["detail"] or "")).strip())}
-                 for s in self.engine.trace.events(job_id=job_id)]
-        task = self.tasks.store.tasks().get(job_id)
+                 for s in traced]
         for event in (task or {}).get("events", []):
             steps.append({"id": "task-" + event["span"], "at": event["ts"], "type": event["kind"],
                           "agent": event["agent"], "text": clean(event["detail"])})
@@ -291,6 +295,12 @@ class Inbox:
                 raise Forbidden("That event type is written by the inbox only.")
             if agent is not None and body.get("supersedes") is not None:
                 self._own_events_only(body["supersedes"], who, agent)
+            # a marker is checked against its target instead, so history stays removable
+            # after its job is gone. A malformed id is refused by the ledger.
+            job_id = body.get("job_id")
+            if kind not in MARKERS and isinstance(job_id, str) and job_id \
+                    and not self._exists(job_id):
+                raise NeedsError("Unknown job.")
             event = self.ledger.append(
                 body.get("job_id"), kind, who, body.get("agent", ""), body.get("payload"),
                 body.get("event_id"), body.get("occurred_at"), body.get("supersedes"))

@@ -384,6 +384,9 @@ class Handler(BaseHTTPRequestHandler):
                 for event in events if isinstance(events, list) else []:
                     if isinstance(event, dict):
                         self._only_as(event.get("agent"))
+                        # a member reports their own work, never under another agent's name
+                        if self.role == "member" and event.get("agent") != self.actor:
+                            raise ApiError(403, "This token may only report as %s." % self.actor)
             status, reply = hub_api.post(self.server.hub, path, body, self.actor, self._viewer())
             route = path[len(hub_api.PREFIX):]
             if route != "trace" and not route.startswith("worker/"):
