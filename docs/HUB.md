@@ -87,8 +87,12 @@ sent later only by a reporter using the same token (or also none) as when it was
 so after you change a token, events kept under the old one stay in the file. Events
 kept by an older version carry no sender mark; they are moved to `spool.jsonl.unbound`
 and never sent. Lines that cannot be read (not UTF-8, not a JSON object, or nested too
-deep) are moved to `spool.jsonl.unreadable`. A line that file already holds is not added
-to it again. If either file is a link, is not a regular
+deep), and events with no `agent` or `session`, are moved to `spool.jsonl.unreadable`.
+A line that file already holds is not added to it again. To recover a line, fix it and
+append it to `spool.jsonl` with its `id` and `binding` unchanged; it goes with the next
+successful report from the same token. One with no `binding` is moved to
+`spool.jsonl.unbound`; one whose `id` or `binding` no longer match stays in
+`spool.jsonl`, unsent and without a message. If either file is a link, is not a regular
 file or is over 5 MB, the lines meant for it stay in `spool.jsonl` instead. A full
 `spool.jsonl` keeps no new events. The reporter says so on stderr in both cases. If `spool.jsonl` itself is a link or not a regular file, it is not
 read or written and new offline events are not kept; otherwise it is made 0600. This sends prompts

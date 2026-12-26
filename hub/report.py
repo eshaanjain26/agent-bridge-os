@@ -215,11 +215,8 @@ def deliver(event, url, token, spool=SPOOL):
             try:
                 with _locked(spool) as locked:
                     if locked:
-                        _clear_sent(spool, taken | unusable, unmarked)
-                        if unusable:
-                            print("report: dropped %d waiting event(s) with no agent or session, "
-                                  "which the hub refuses" % len(unusable), file=sys.stderr)
-                    else:       # they are sent again later; the hub stores each id once
+                        _clear_sent(spool, taken, unmarked, unusable)
+                    else:      # they are sent again later; the hub stores each id once
                         print("report: %s is locked; sent events stay in it for now" % spool,
                               file=sys.stderr)
             except FileNotFoundError:
@@ -275,10 +272,10 @@ def _give_ids(spool, token):
               % (spool, error.strerror or error), file=sys.stderr)
 
 
-def _clear_sent(spool, taken, unmarked):
+def _clear_sent(spool, taken, unmarked, unusable):
     """Call with the lock held. Read the spool again, so that events added while we were
-    sending are kept, then drop what was sent and set aside what has no sender mark or
-    cannot be read. Only blank lines are discarded."""
+    sending are kept, then drop what was sent and set aside what has no sender mark, cannot
+    be read, or is `unusable` (no agent or session). Only blank lines are discarded."""
     fd, seen = _open_private(spool, os.O_RDONLY)
     rest, aside, unreadable = [], [], []
     for line in _lines(fd):
@@ -286,7 +283,7 @@ def _clear_sent(spool, taken, unmarked):
             aside.append(line)
         elif line in taken:
             continue
-        elif _is_event(line):
+        elif line not in unusable and _is_event(line):
             rest.append(line)
         elif line.strip():
             unreadable.append(line)

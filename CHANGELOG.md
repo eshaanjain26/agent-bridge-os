@@ -30,7 +30,8 @@
 - `report.py` sends a waiting event only under the token it was kept with. Events already
   waiting at upgrade have no mark and are set aside in `spool.jsonl.unbound`, not sent.
 - `report.py` no longer silently removes spool lines it cannot read; after a successful
-  send they are set aside in `spool.jsonl.unreadable` and counted on stderr.
+  send they are set aside in `spool.jsonl.unreadable` and counted on stderr. Waiting events
+  with no `agent` or `session` are now set aside there too, not deleted.
 
 ## Unreleased
 
