@@ -58,7 +58,9 @@
   surrogate, with a one line message (A2A: invalid params). Nothing is queued. These are matched
   exactly, so they are not rewritten. A Hermes task with such an id is not taken.
 - `bridgeq` refuses JSON keys that differ only in a lone surrogate instead of keeping the last
-  value. A submit is refused; a worker answer or checkpoint counts as a failed attempt.
+  value. A submit is refused; a worker answer counts as a failed attempt. A checkpoint with such
+  keys stops the agent and dead-letters the job (`checkpoint_rejected`) without a retry, which
+  would resume from the older checkpoint and could repeat work.
 
 ## Unreleased
 

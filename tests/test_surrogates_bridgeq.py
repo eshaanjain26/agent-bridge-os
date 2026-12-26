@@ -1,20 +1,22 @@
 """Lone surrogates in the bridgeq queue, its workers, the Hermes ingress and the CLI."""
 import io
 import json
+import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from abos import a2a                         # noqa: E402
+from abos import a2a, mcp                    # noqa: E402
 from bridgeq import worker                   # noqa: E402
 from bridgeq.__main__ import main            # noqa: E402
 from bridgeq.ingress import Ingress          # noqa: E402
-from bridgeq.queue import Queue              # noqa: E402
+from bridgeq.queue import Queue, outcome_unknown  # noqa: E402
 
 HALF, KEPT = "a\ud800", "a\ufffd"
 
@@ -193,6 +195,70 @@ class SurrogateTest(unittest.TestCase):
         ingress.submit(dict(message, payload={"kind": "research"}))
         again = ingress.submit(message)
         self.assertEqual((again["created"], again["payload_changed"]), (False, True))
+
+    def test_a_clashing_checkpoint_mid_run_stops_the_job_for_good(self):
+        for retry_safe in (True, False):
+            log = self.tmp / ("actions-%s" % retry_safe)
+            # acts once, saves a good checkpoint, waits for it to be stored, then saves a bad one
+            code = ("import json, os, sqlite3, time\n"
+                    "with open(%r, 'a') as log: log.write('%%d\\n' %% os.getpid())\n"
+                    "def save(value):\n"
+                    "    path = os.environ['BRIDGEQ_CHECKPOINT']\n"
+                    "    with open(path + '.new', 'w') as out: json.dump(value, out)\n"
+                    "    os.replace(path + '.new', path)\n"
+                    "save({'step': 1})\n"
+                    "con = sqlite3.connect(%r)\n"
+                    "while not con.execute('SELECT checkpoint FROM jobs WHERE id=?',\n"
+                    "                      (os.environ['BRIDGEQ_JOB_ID'],)).fetchone()[0]:\n"
+                    "    time.sleep(0.01)\n"
+                    "save({'private\\ud800': 'secret', 'private\\udc00': 'secret'})\n"
+                    "time.sleep(60)\n") % (str(log), str(self.db))
+            job_id = self.q.submit({"agent": "a", "retry_safe": retry_safe, "timeout_s": 30})
+            config = self.agent(code)
+            started = time.monotonic()
+            worker.run_one(self.q, "a", config, beat_s=0.05)
+            self.assertLess(time.monotonic() - started, 20)     # not left to time out
+            self.assertIsNone(worker.run_one(self.q, "a", config, beat_s=0.05))
+            pids = log.read_text().split()
+            self.assertEqual(len(pids), 1, "acted again")
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pids[0]), 0)
+            job = self.q.get(job_id)
+            self.assertEqual((job["status"], job["checkpoint"], job["result"]),
+                             ("dead", {"step": 1}, None))
+            self.assertIn("keys", job["reason"])
+            self.assertEqual(outcome_unknown(job), not retry_safe)
+            for data in ("private", "secret", "ud800"):
+                self.assertNotIn(data, job["reason"])
+
+    def test_a_clashing_checkpoint_at_the_end_is_not_retried(self):
+        code = ("import json, os\n"
+                "json.dump(%a, open(os.environ['BRIDGEQ_CHECKPOINT'], 'w'))\n"
+                "print(json.dumps({'continue': True}))") % self.CLASH
+        job = self.run_agent(code)
+        self.assertEqual((job["status"], job["attempts"], job["checkpoint"]), ("dead", 1, None))
+
+    # ---- MCP submit_job ---------------------------------------------------
+
+    def test_mcp_submit_job_refuses_cleanly_and_writes_nothing(self):
+        calls = [({"agent": HALF, "title": "t"}, "agent is not valid text"),
+                 ({"agent": "a", "title": "t", "payload": self.CLASH},
+                  "two keys differ only in a lone surrogate"),
+                 ({"agent": "a", "title": "t", "payload": {"deep": [{HALF: 1, KEPT: 2}]}},
+                  "two keys differ only in a lone surrogate")]
+        lines = [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                  "params": {"name": "submit_job", "arguments": arguments}}
+                 for i, (arguments, _) in enumerate(calls)]
+        lines.append({"jsonrpc": "2.0", "id": "after", "method": "ping"})
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stderr(err):
+            mcp.serve(self.q, io.StringIO("".join(json.dumps(x) + "\n" for x in lines)), out)
+        replies = [json.loads(x) for x in out.getvalue().splitlines()]
+        for reply, (_, message) in zip(replies, calls):
+            self.assertEqual(reply["result"], {"isError": True, "content": [
+                {"type": "text", "text": message}]})
+        self.assertEqual((replies[-1]["id"], replies[-1]["result"]), ("after", {}))
+        self.assertEqual((err.getvalue(), self.rows()), ("", 0))
 
 
 if __name__ == "__main__":
