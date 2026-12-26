@@ -278,6 +278,13 @@ class Handler(BaseHTTPRequestHandler):
         if task:                        # an unknown id is refused further on
             self._only_as(task["agent"])
 
+    def _is_agent_name(self, name):
+        """Whether any agent goes by this name: on the board, in the hub or on a worker token."""
+        users = self.server.users
+        names = set(self.server.store.config()["agents"]) | set(self.server.hub.config.agents())
+        names |= {users.agent_of(user) for user, role in users.list().items() if role == "worker"}
+        return name.casefold() in {agent.casefold() for agent in names}
+
     def _viewer(self):
         """The name hub data is limited to, or None for people who see everything."""
         return self.actor if self.role == "member" else None
@@ -387,6 +394,10 @@ class Handler(BaseHTTPRequestHandler):
                         # a member reports their own work, never under another agent's name
                         if self.role == "member" and event.get("agent") != self.actor:
                             raise ApiError(403, "This token may only report as %s." % self.actor)
+                        if self.role == "member" and self._is_agent_name(self.actor):
+                            raise ApiError(403, "This token may only report as %s, which is also "
+                                           "an agent's name. Ask an admin to rename this user."
+                                           % self.actor)
             status, reply = hub_api.post(self.server.hub, path, body, self.actor, self._viewer())
             route = path[len(hub_api.PREFIX):]
             if route != "trace" and not route.startswith("worker/"):

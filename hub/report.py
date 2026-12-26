@@ -73,6 +73,10 @@ def deliver(event, url, token, spool=SPOOL):
     try:
         send(events, url, token)
     except urllib.error.HTTPError as error:
+        refusal = _name_refusal(error)
+        if refusal:     # sending it again cannot help, so say why and do not keep it
+            print("report refused: %s (--agent takes your user name)" % refusal, file=sys.stderr)
+            return
         if error.code < 500 and error.code not in (401, 403):
             return      # the hub will never accept these; do not keep them
         keep(event, spool)
@@ -85,6 +89,17 @@ def deliver(event, url, token, spool=SPOOL):
                     handle.write("\n".join(rest) + "\n")
             else:
                 os.unlink(spool)
+
+
+def _name_refusal(error):
+    """The hub's reason when a member token reported under a name it may not use."""
+    if error.code != 403:
+        return ""
+    try:
+        reason = str(json.loads(error.read())["error"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return reason if reason.startswith("This token may only report as ") else ""
 
 
 def keep(event, spool):

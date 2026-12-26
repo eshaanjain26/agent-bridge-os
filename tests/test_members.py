@@ -1,7 +1,10 @@
 """A member sees only their own work and usage; other roles see everything."""
+import contextlib
+import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
@@ -11,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_app  # noqa: E402
 from abos import rbac  # noqa: E402
+from hub import report  # noqa: E402
 
 
 class MemberTest(unittest.TestCase):
@@ -90,6 +94,34 @@ class MemberTest(unittest.TestCase):
         self.assertEqual(self.call("alice", "/api/hub/trace", step("alice"))[0], 200)
         self.assertEqual(self.call("root", "/api/hub/trace", step("demo"))[0], 200)
         self.assertEqual([e["agent"] for e in self.server.hub.trace.events()], ["alice", "demo"])
+
+    def test_a_member_named_like_an_agent_cannot_report(self):
+        users = self.server.users
+        users.add("bot", "worker", "scout")
+        self.assertIn("claude", self.server.store.config()["agents"])
+        self.assertIn("demo", self.server.hub.config.agents())
+        for name in ("claude", "Claude", "demo", "scout"):
+            key = "member " + name
+            self.tokens[key] = users.add(name, "member")
+            status, reply = self.call(key, "/api/hub/trace",
+                                      {"agent": name, "session": "s", "detail": "made up"})
+            self.assertEqual(status, 403, name)
+            self.assertIn("agent's name", reply["error"])
+        self.assertEqual(self.server.hub.trace.events(), [])
+
+    def test_report_helper_drops_an_event_refused_for_its_name(self):
+        base = "http://127.0.0.1:%d" % self.server.server_address[1]
+        event = {"agent": "claude", "session": "s", "kind": "note", "detail": "d", "id": "e1"}
+        with tempfile.TemporaryDirectory() as folder:
+            spool = os.path.join(folder, "spool.jsonl")
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                report.deliver(event, base, self.tokens["alice"], spool)
+            self.assertIn("report refused", said.getvalue())
+            self.assertFalse(os.path.exists(spool))
+            # other refusals can be put right, so the event is still kept
+            report.deliver(event, base, "wrong token", spool)
+            self.assertTrue(os.path.exists(spool))
+        self.assertEqual(self.server.hub.trace.events(), [])
 
     def test_actions_are_audited_without_their_text(self):
         self.call("alice", "/api/hub/chat", {"agent": "demo", "text": "do not log this"})

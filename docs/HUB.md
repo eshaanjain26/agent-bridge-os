@@ -144,5 +144,7 @@ reports, on the Monitor, Chat, Team, Queue and Activity pages. Agents are set up
 and shared, so a provider's free limit and any paid key are shared too.
 
 A member reporting from outside the hub can only report under their own user name:
-`python3 hub/report.py --agent <user name>`. Any other name is refused with 403. Do not give
-a member the same name as an agent.
+`python3 hub/report.py --agent <user name>`. Any other name is refused with 403, and the
+helper says so and drops the event instead of holding it for later. A member whose user name
+is also an agent's name (on the board, in the hub or on a worker token, in any letter case)
+cannot report at all. Rename that user.
