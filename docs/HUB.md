@@ -98,8 +98,12 @@ being sent, or one the hub answers it already holds with other content (as after
 reply), is moved to `spool.jsonl.edited`, and the reporter says so. If that file cannot be
 written, the line stays in `spool.jsonl` until it can. To record the correction, report it
 as a new event with `report.py --kind` (it gets a new `id`; the first one stays). A change
-to `at` alone is not noticed. A hub older than the reporter does not answer this, so there
-a line changed outside its send leaves `spool.jsonl` without a message.
+to `at` alone is not noticed: the hub sets its own time when `at` is more than 30 days old
+or ahead of its clock, so `at` cannot show whether a line was changed. The hub compares
+text after removing keys, so if the keys it knows or its rules for them change between a
+lost reply and the retry, a line you did not edit can be moved to `spool.jsonl.edited`
+too. The hub still has the first copy. A hub older than the reporter does not answer
+this, so there a line changed outside its send leaves `spool.jsonl` without a message.
 Of two waiting copies of one `id`, the later one in the file is sent.
 With a token, a waiting event is sent only by a report under the same `--agent` name, so
 one kept under a mistyped name stays in `spool.jsonl` without a message. A worker token is
