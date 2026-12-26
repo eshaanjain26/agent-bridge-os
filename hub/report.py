@@ -10,9 +10,11 @@ From any other tool or script:
   python3 hub/report.py --agent muse --session plan-42 --kind message --detail "..."
 
 It never fails or stalls the agent: two second timeout, always exit 0. If the hub
-is down, events are kept in ~/.agent-bridge/spool.jsonl and sent next time.
+is down, events are kept in ~/.agent-bridge/spool.jsonl and sent next time, but
+only by a sender using the same token (or also none) as when they were kept.
 """
 import argparse
+import hmac
 import json
 import os
 import sys
@@ -57,15 +59,18 @@ def deliver(event, url, token, spool=SPOOL):
             waiting = handle.read().splitlines()
     except OSError:
         waiting = []
-    events, rest = [], []
+    events, rest, unmarked = [], [], []
     for line in waiting:
         try:
             old = json.loads(line)
+            mark = old.pop("binding", None)
             # a worker token speaks for one agent, and the hub refuses a mixed batch
             other = bool(token) and old.get("agent") != event["agent"]
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, TypeError):
             continue
-        if other or len(events) >= BATCH - 1:
+        if not isinstance(mark, str):
+            unmarked.append(line)   # nobody knows whose it was, so nobody may send it
+        elif other or mark != binding(old, token) or len(events) >= BATCH - 1:
             rest.append(line)
         else:
             events.append(old)
@@ -80,11 +85,15 @@ def deliver(event, url, token, spool=SPOOL):
             return
         if error.code < 500 and error.code not in (401, 403):
             return      # the hub will never accept these; do not keep them
-        keep(event, spool)
+        keep(event, spool, token)
     except (OSError, ValueError):
-        keep(event, spool)
+        keep(event, spool, token)
     else:
         if waiting:
+            if unmarked:
+                _append(unmarked, spool + ".unbound")
+                print("report: set aside %d waiting event(s) with no sender mark in %s.unbound"
+                      % (len(unmarked), spool), file=sys.stderr)
             if rest:
                 with open(spool, "w", encoding="utf-8") as handle:
                     handle.write("\n".join(rest) + "\n")
@@ -104,13 +113,24 @@ def _name_refusal(error):
     return reason if reason.startswith(names) else ""
 
 
-def keep(event, spool):
+def binding(event, token):
+    """A mark showing which token a waiting event was kept under. It is keyed by the
+    token and differs per event; the token itself is never written."""
+    return hmac.new(token.encode("utf-8", "surrogateescape"),
+                    ("abos-spool:%s" % event.get("id")).encode(), "sha256").hexdigest()[:32]
+
+
+def keep(event, spool, token):
     os.makedirs(os.path.dirname(spool), mode=0o700, exist_ok=True)
     if os.path.exists(spool) and os.path.getsize(spool) > MAX_SPOOL:
         return
-    fd = os.open(spool, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    _append([json.dumps(dict(event, binding=binding(event, token)))], spool)
+
+
+def _append(lines, path):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(event) + "\n")
+        handle.write("\n".join(lines) + "\n")
 
 
 def main(argv=None):

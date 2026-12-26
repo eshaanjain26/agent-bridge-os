@@ -27,6 +27,8 @@
 - Behaviour change: a `member` token can report steps to `/api/hub/trace` only under its
   own user name. `report.py` users with a member token need `--agent <user name>`.
 - Ledger events and transcripts for a job that does not exist are refused.
+- `report.py` sends a waiting event only under the token it was kept with. Events already
+  waiting at upgrade have no mark and are set aside in `spool.jsonl.unbound`, not sent.
 
 ## Unreleased
 

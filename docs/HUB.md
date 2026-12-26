@@ -82,7 +82,11 @@ From anything else:
 python3 hub/report.py --agent muse --session plan-42 --kind message --detail "Assigned the audit to Hermes"
 ```
 
-If the hub is down, events wait in `~/.agent-bridge/spool.jsonl`. This sends prompts
+If the hub is down, events wait in `~/.agent-bridge/spool.jsonl`. A waiting event is
+sent later only by a reporter using the same token (or also none) as when it was kept,
+so after you change a token, events kept under the old one stay in the file. Events
+kept by an older version carry no sender mark; they are moved to `spool.jsonl.unbound`
+and never sent. This sends prompts
 and tool inputs to your hub; key-shaped strings are removed first, but do not rely on
 that for secrets.
 

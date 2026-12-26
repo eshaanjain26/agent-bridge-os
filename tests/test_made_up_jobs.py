@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -89,8 +90,8 @@ class TraceBindingTest(BindingBase):
 
     def test_another_agents_spooled_events_do_not_block_a_worker(self):
         spool = os.path.join(self.tmp.name, "spool.jsonl")
-        report.keep(self.event("codex", id="c1"), spool)
-        report.keep(self.event("claude", id="a1"), spool)
+        report.keep(self.event("codex", id="c1"), spool, self.claude)
+        report.keep(self.event("claude", id="a1"), spool, self.claude)
         report.deliver(self.event("claude", id="a2"), self.base, self.claude, spool)
         self.assertEqual(self.recorded(), ["claude", "claude"])
         with open(spool, encoding="utf-8") as handle:
@@ -108,7 +109,7 @@ class TraceBindingTest(BindingBase):
     def test_a_refused_name_leaves_waiting_events_for_their_own_token(self):
         codex = self.bound("w2", "codex")
         spool = os.path.join(self.tmp.name, "spool.jsonl")
-        report.keep(self.event("claude", id="a1"), spool)
+        report.keep(self.event("claude", id="a1"), spool, self.claude)
         with contextlib.redirect_stderr(io.StringIO()):
             report.deliver(self.event("claude", id="a2"), self.base, codex, spool)
         with open(spool, encoding="utf-8") as handle:
@@ -116,6 +117,68 @@ class TraceBindingTest(BindingBase):
         report.deliver(self.event("claude", id="a3"), self.base, self.claude, spool)
         self.assertEqual(self.recorded(), ["claude", "claude"])
         self.assertFalse(os.path.exists(spool))
+
+
+class SpoolBindingTest(BindingBase):
+    """A waiting event is sent only by the token it was kept under."""
+    DOWN = "http://127.0.0.1:9"
+
+    def setUp(self):
+        super().setUp()
+        self.claude = self.bound("w1", "claude")
+        self.codex = self.bound("w2", "codex")
+        self.spool = os.path.join(self.tmp.name, "spool.jsonl")
+
+    def event(self, ident, agent="claude"):
+        return {"agent": agent, "session": "s1", "kind": "note", "detail": ident, "id": ident}
+
+    def recorded(self):
+        return sorted(r["detail"] for r in self.hub.trace.events(session="s1"))
+
+    def waiting(self, path=None):
+        with open(path or self.spool, encoding="utf-8") as handle:
+            return [json.loads(line)["id"] for line in handle]
+
+    def test_a_mismatched_offline_event_is_not_sent_by_a_later_sender(self):
+        # a codex token left on the default --agent claude while the hub is down
+        report.deliver(self.event("bad"), self.DOWN, self.codex, self.spool)
+        for n, token in enumerate((self.claude, self.token)):       # claude, then owner
+            report.deliver(self.event("ok%d" % n), self.base, token, self.spool)
+        self.assertEqual(self.recorded(), ["ok0", "ok1"])
+        self.assertEqual(self.waiting(), ["bad"])
+
+    def test_the_same_token_delivers_what_it_kept(self):
+        for token in (self.claude, self.token):
+            ident = "a" if token == self.claude else "o"
+            report.deliver(self.event(ident + "1"), self.DOWN, token, self.spool)
+            report.deliver(self.event(ident + "2"), self.base, token, self.spool)
+            self.assertFalse(os.path.exists(self.spool))
+        self.assertEqual(self.recorded(), ["a1", "a2", "o1", "o2"])
+
+    def test_the_token_is_not_written_and_the_mark_is_not_sent(self):
+        report.deliver(self.event("a1"), self.DOWN, self.claude, self.spool)
+        with open(self.spool, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn(self.claude, text)
+        sent = []
+        with mock.patch.object(report, "send", lambda events, *_: sent.extend(events)):
+            report.deliver(self.event("a2"), self.base, self.claude, self.spool)
+        self.assertEqual([e["id"] for e in sent], ["a1", "a2"])
+        self.assertFalse([e for e in sent if "binding" in e])
+
+    def test_entries_with_no_mark_are_set_aside_and_never_sent(self):
+        with open(self.spool, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(self.event("old")) + "\n")
+        report.deliver(self.event("down"), self.DOWN, self.claude, self.spool)
+        self.assertEqual(self.waiting(), ["old", "down"])       # nothing moves while down
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            report.deliver(self.event("up"), self.base, self.claude, self.spool)
+        self.assertIn("set aside 1", said.getvalue())
+        self.assertEqual(self.recorded(), ["down", "up"])
+        self.assertFalse(os.path.exists(self.spool))
+        aside = self.spool + ".unbound"
+        self.assertEqual(self.waiting(aside), ["old"])
+        self.assertEqual(os.stat(aside).st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":
