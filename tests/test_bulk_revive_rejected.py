@@ -144,6 +144,91 @@ class BulkReviveRejectedTest(Base):
         self.assertEqual(self.state(job_id), ("queued", None, 0, GOOD))
         self.assertEqual(self.state(after), ("queued", None, 0, None))
 
+    def family(self):
+        """A parent and its sub-job, both dead. The parent ran again after the sub-job failed."""
+        queue = self.hub.queue
+        parent = self.submit("parent", allow_spawn=True)
+        job = queue.claim("parent", "test")
+        self.assertTrue(queue.complete(parent, job["lease_token"], {},
+                                       spawn=[{"agent": "kid", "title": "kid"}]))
+        child = queue.list(agent="kid")[0]["id"]
+        self.reject("kid", child)
+        self.reject("parent", parent)
+        return parent, child
+
+    def assert_parent_waits(self, parent, child):
+        queue = self.hub.queue
+        self.assertEqual((queue.get(parent)["status"], queue.get(child)["status"]),
+                         ("waiting", "queued"))
+        self.assertIsNone(queue.claim("parent", "test"))
+        job = queue.claim("kid", "test")
+        self.assertTrue(queue.complete(child, job["lease_token"], {}))
+        self.assertEqual(queue.claim("parent", "test")["id"], parent)
+
+    def test_bulk_counts_a_revived_parent_that_waits_for_its_sub_job(self):
+        parent, child = self.family()
+        # Waiting is still back in the queue: both left the dead letter list.
+        self.assertEqual(self.bulk(), {"requeued": 2, "blocked": 0})
+        self.assert_parent_waits(parent, child)
+
+    def test_a_parent_retried_after_its_sub_job_still_waits_for_it(self):
+        parent, child = self.family()
+        for job_id in (child, parent):
+            status, reply = self.call("/api/hub/jobs/%s/requeue" % job_id, {})
+            self.assertEqual(status, 200, reply)
+        self.assert_parent_waits(parent, child)
+
+    def test_bulk_retry_by_agent_sub_job_first_still_makes_the_parent_wait(self):
+        parent, child = self.family()
+        for agent in ("kid", "parent"):
+            self.assertEqual(self.bulk(agent=agent), {"requeued": 1, "blocked": 0})
+        self.assert_parent_waits(parent, child)
+
+    def test_a_queued_parent_is_not_counted_when_its_sub_job_comes_back(self):
+        queue = self.hub.queue
+        parent = self.submit("parent", allow_spawn=True)
+        job = queue.claim("parent", "test")
+        self.assertTrue(queue.complete(parent, job["lease_token"], {},
+                                       spawn=[{"agent": "kid", "title": "kid"}]))
+        child = queue.list(agent="kid")[0]["id"]
+        self.reject("kid", child)
+        self.assertEqual(queue.get(parent)["status"], "queued")
+        self.assertEqual(self.bulk(), {"requeued": 1, "blocked": 0})
+        self.assert_parent_waits(parent, child)
+
+    def test_a_revived_dependent_makes_its_own_parent_wait(self):
+        queue = self.hub.queue
+        root = self.submit("root")
+        parent = self.submit("parent", allow_spawn=True)
+        job = queue.claim("parent", "test")
+        self.assertTrue(queue.complete(parent, job["lease_token"], {},
+                                       spawn=[{"agent": "kid", "title": "kid", "after": [root]}]))
+        child = queue.list(agent="kid")[0]["id"]
+        self.reject("root", root)       # the sub-job dies with it, so the parent wakes
+        self.assertEqual(queue.get(parent)["status"], "queued")
+
+        self.assertEqual(self.bulk(), {"requeued": 2, "blocked": 0})
+
+        self.assertEqual(queue.get(parent)["status"], "waiting")
+        self.assertIsNone(queue.claim("parent", "test"))
+        for name, job_id in (("root", root), ("kid", child)):
+            job = queue.claim(name, "test")
+            self.assertTrue(queue.complete(job_id, job["lease_token"], {}))
+        self.assertEqual(queue.claim("parent", "test")["id"], parent)
+
+    def test_bulk_retry_for_one_agent_counts_dependents_of_other_agents(self):
+        mine = self.submit("mine")
+        theirs = self.submit("theirs", after=[mine])
+        unrelated = self.submit("unrelated")
+        self.reject("mine", mine)
+        self.reject("unrelated", unrelated)
+
+        # The filter picks which failures to retry. What died with them comes back too.
+        self.assertEqual(self.bulk(agent="mine"), {"requeued": 2, "blocked": 0})
+
+        self.assertEqual(self.state(theirs), ("queued", None, 0, None))
+        self.assertEqual(self.state(unrelated), ("dead", REJECTED, 1, GOOD))
+
     def test_bulk_retry_for_one_agent_leaves_the_others(self):
         mine, other = self.submit("mine"), self.submit("other")
         self.reject("mine", mine)

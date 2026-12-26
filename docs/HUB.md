@@ -166,7 +166,7 @@ All under `/api/hub/`. POST needs `Content-Type: application/json` and `X-ABOS: 
 | `POST jobs` | `agent`, `prompt`, optional `title`, `priority`, `retry_safe` |
 | `POST runs` | `goal`, `orchestrator`, `workers`, optional `judge`, `max_rounds` |
 | `POST jobs/{id}/priority`, `cancel`, `requeue` | `priority` for the first |
-| `POST requeue-dead` | optional `agent`. Unknown outcomes are left alone and counted as `blocked`; `requeue` answers 409 for them |
+| `POST requeue-dead` | optional `agent`. Unknown outcomes are left alone and counted as `blocked`; `requeue` answers 409 for them. `requeued` counts every job brought back: dependents too, even another agent's, and parents that now wait for a sub-job |
 | `POST trace` | `events`: `agent`, `session`, `kind`, `name`, `detail` |
 | `GET state`, `jobs`, `jobs/{id}`, `runs`, `runs/{id}`, `leaderboard`, `sessions`, `activity` | |
 

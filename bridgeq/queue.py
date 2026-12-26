@@ -646,20 +646,25 @@ class Queue:
             if request_id:
                 con.execute("INSERT INTO override_marks VALUES(?,?,1,?)",
                             (request_id, job_id, self.clock()))
-            revived, stack = 1, [job_id]
+            revived, stack = [job_id], [job_id]
             while stack:
                 reason = "dependency_failed: %s" % stack.pop()
                 for r in con.execute("SELECT id FROM jobs WHERE reason=?", (reason,)).fetchall():
-                    revived += con.execute(
-                        "UPDATE jobs SET status='queued',reason=NULL,finished_at=NULL"
-                        " WHERE id=? AND (retry_safe=1 OR started_at IS NULL)",
-                        (r["id"],)).rowcount
+                    if con.execute(
+                            "UPDATE jobs SET status='queued',reason=NULL,finished_at=NULL"
+                            " WHERE id=? AND (retry_safe=1 OR started_at IS NULL)",
+                            (r["id"],)).rowcount:
+                        revived.append(r["id"])
                     stack.append(r["id"])
-            # A revived sub-job: its parent must wait for it again if it has not run yet.
-            con.execute(
-                "UPDATE jobs SET status='waiting' WHERE status='queued' AND id="
-                "(SELECT parent_id FROM jobs WHERE id=?)", (job_id,))
-            return revived
+            # A parent with an unfinished sub-job waits for it, whichever of the two
+            # was revived, and in whichever order.
+            for revived_id in revived:
+                con.execute(
+                    "UPDATE jobs SET status='waiting' WHERE status='queued' AND"
+                    " (id=? OR id=(SELECT parent_id FROM jobs WHERE id=?)) AND EXISTS"
+                    " (SELECT 1 FROM jobs AS child WHERE child.parent_id=jobs.id"
+                    " AND child.status NOT IN ('done','dead'))", (revived_id, revived_id))
+            return len(revived)
 
     def _public(self, row):
         job = dict(row)
