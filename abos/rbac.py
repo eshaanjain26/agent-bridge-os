@@ -57,6 +57,9 @@ class Users:
             raise ValueError("name must be 1-40 letters, digits, dot, dash or underscore")
         if role not in ROLES:
             raise ValueError("role must be one of: %s" % ", ".join(ROLES))
+        # ABOS_TOKEN acts under this name, and hub data is kept apart by name
+        if name == "owner" and role != "admin":
+            raise ValueError("the name owner is ABOS_TOKEN's, so only an admin may have it")
         if agent is not None:
             if role != "worker":
                 raise ValueError("only a worker is bound to an agent")

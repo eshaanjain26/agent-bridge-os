@@ -186,6 +186,13 @@ user must be an `admin`). A member sees only their own chats, tasks, team runs, 
 reports, on the Monitor, Chat, Team, Queue and Activity pages. Agents are set up by an admin
 and shared, so a provider's free limit and any paid key are shared too.
 
+Only member tokens are limited this way. `viewer`, `worker`, `operator` and `admin` tokens
+read everyone's prompts, answers and reports, and a `worker` token needs no more than that
+role to do so. Give one only to a machine or person allowed to see all of it.
+
+`ABOS_TOKEN` acts under the name `owner`, so only an admin user may have that name. A user
+of another role who was given it before this rule still shares the data: remove that user.
+
 A member reporting from outside the hub can only report under their own user name:
 `python3 hub/report.py --agent <user name>`. Any other name is refused with 403, and the
 helper says so and drops the event instead of holding it for later. A member whose user name

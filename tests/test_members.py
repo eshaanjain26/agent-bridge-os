@@ -45,6 +45,14 @@ class MemberTest(unittest.TestCase):
             if not self.server.hub.tick(spawn=False):
                 return
 
+    def test_only_an_admin_may_take_the_name_the_owner_token_acts_under(self):
+        users = rbac.Users(self.server.store.dir)
+        for role in ("member", "viewer", "worker", "operator"):
+            with self.assertRaises(ValueError, msg=role):
+                users.add("owner", role)
+        self.assertNotIn("owner", users.list())
+        users.add("owner", "admin")
+
     def test_members_are_kept_apart(self):
         job = self.call("alice", "/api/hub/chat", {"agent": "demo", "text": "alice secret"})[1]["id"]
         run = self.call("alice", "/api/hub/runs", {"goal": "alice goal", "orchestrator": "demo",
