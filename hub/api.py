@@ -6,7 +6,7 @@ from urllib.parse import parse_qs
 from bridgeq.queue import outcome_unknown
 
 from . import adapters, prompts
-from .config import PRESETS, ConfigError
+from .config import PRESETS, ConfigError, takes_key
 from .engine import HubError, meta
 from .trace import MAX_ID, OWN_JOBS, OWN_RUNS, storable
 
@@ -187,6 +187,7 @@ def get(engine, path, query, viewer=None):
                 *([viewer] if viewer else [])):
             counts[row["status"]] = row["n"]
         return {"agents": agents, "counts": counts, "presets": list(PRESETS),
+                "keyed": [p for p in PRESETS if takes_key(p)],
                 "problems": [] if viewer else engine.config.load()[1],
                 "bottlenecks": bottlenecks(agents, engine.trace.leaderboard(owner=viewer))}
     if route == "jobs":

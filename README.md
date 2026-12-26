@@ -40,7 +40,8 @@ python3 server.py            # foreground
 python3 server.py --daemon   # detached, log in data/server.log
 ```
 
-Open http://127.0.0.1:8769. Run the tests with `python3 -m unittest discover -s tests`.
+Open http://127.0.0.1:8769 and choose **Try the demo**, or **Add an agent** and paste an API key.
+Run the tests with `python3 -m unittest discover -s tests`.
 
 To stop a detached server, find it with `lsof -i :8769` and `kill` that process id.
 

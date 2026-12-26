@@ -11,7 +11,7 @@ import uuid
 from bridgeq.queue import Backpressure, Queue
 
 from . import adapters, prompts
-from .config import HubConfig
+from .config import HubConfig, secret_id, takes_key
 from .trace import Trace, storable
 
 LEASE_S = 60
@@ -64,6 +64,9 @@ class Engine:
     def key(self, agent):
         if agent["key_env"] and os.environ.get(agent["key_env"]):
             return os.environ[agent["key_env"]]
+        saved = takes_key(agent["preset"]) and self.key_for(secret_id(agent["name"], agent["preset"]))
+        if saved:
+            return saved
         return self.key_for(agent["key_agent"]) if agent["key_agent"] else ""
 
     # ---- submitting ---------------------------------------------------

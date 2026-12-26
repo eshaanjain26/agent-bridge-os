@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from hub import api as hub_api
+from hub import config as hub_config
 from hub.engine import Engine, HubError
 
 from . import command, providers, rbac, validate, vault as context_pool, views
@@ -295,6 +296,25 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._handle(self._get)
 
+    def _save_hub_key(self, name, body):
+        """Store or clear (empty) one hub agent's API key. It is never sent back."""
+        agent = self.server.hub.config.agents().get(name)
+        if not agent:
+            raise ApiError(404, "Unknown agent.")
+        if not hub_config.takes_key(agent["preset"]):
+            raise ApiError(400, "This kind of agent does not take a saved key.")
+        key = body.get("key")
+        if not isinstance(key, str):
+            raise ApiError(400, "key must be text.")
+        key = key.strip()
+        if key and not re.fullmatch(r"[\x21-\x7e]{8,500}", key):
+            raise ApiError(400, "That does not look like an API key.")
+        self.server.store.set_secret(hub_config.secret_id(name, agent["preset"]), key or None)
+        self.server.store.audit("hub.key", by=self.actor or "local", ref=name,
+                                change="saved" if key else "removed")
+        self.server.hub.wake.set()
+        return self._send(200, {"name": name, "key_set": bool(self.server.hub.key(agent))})
+
     def do_POST(self):
         self._handle(self._post)
 
@@ -379,6 +399,11 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, path):
         if path.startswith(hub_api.PREFIX):
             body = self._body(hub_api.MAX_BODY)
+            saving = re.match(r"^/api/hub/agents/([a-z0-9-]+)/key$", path)
+            if saving:
+                return self._save_hub_key(saving.group(1), body)
+            removed = re.match(r"^/api/hub/agents/([a-z0-9-]+)/delete$", path)
+            old = removed and self.server.hub.config.agents().get(removed.group(1))
             if path.endswith(("/requeue", "/requeue-dead")):
                 # a revived job must not inherit approvals from the run that ended
                 self.server.inbox.void_ended()
@@ -403,6 +428,8 @@ class Handler(BaseHTTPRequestHandler):
                                            "an agent's name. Ask an admin to rename this user."
                                            % self.actor)
             status, reply = hub_api.post(self.server.hub, path, body, self.actor, self._viewer())
+            if old:
+                self.server.store.set_secret(hub_config.secret_id(old["name"], old["preset"]), None)
             route = path[len(hub_api.PREFIX):]
             if route != "trace" and not route.startswith("worker/"):
                 # who did what; never the prompt, answer or a key

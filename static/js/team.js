@@ -2,23 +2,34 @@
 import { api, act, el, me, header, panel, empty, pill, number, notice, refresh } from './core.js';
 import { money } from './trail.js';
 
-function addAgent(presets) {
+const keyField = (id) => el('input', { id, type: 'password', autocomplete: 'off', maxlength: 500,
+  placeholder: 'paste an API key (optional)' });
+
+function addAgent(presets, keyed) {
   const preset = el('select', { id: 'preset' }, presets.map((p) => el('option', { value: p }, p)));
   const name = el('input', { id: 'agent-name', required: true, maxlength: 40, pattern: '[a-z0-9][a-z0-9\\-]*',
     placeholder: 'e.g. researcher' });
+  const key = keyField('agent-key');
+  const keyBox = el('span', { class: 'row' }, el('label', { for: 'agent-key' }, 'API key'), key);
+  const showKey = () => { keyBox.hidden = !keyed.includes(preset.value); };
+  preset.addEventListener('change', showKey);
+  showKey();
   return panel('Add an agent', el('form', { class: 'row', onsubmit: act(async () => {
-    await api('/api/hub/agents/' + name.value, { preset: preset.value });
+    const agent = name.value;
+    await api('/api/hub/agents/' + agent, { preset: preset.value });
+    if (!keyBox.hidden && key.value.trim()) await api('/api/hub/agents/' + agent + '/key', { key: key.value });
+    key.value = '';
     name.value = '';
     preset.selectedIndex = 0;
     await refresh();
   }) },
-    el('label', { for: 'preset' }, 'Kind'), preset, el('label', { for: 'agent-name' }, 'Name'), name,
+    el('label', { for: 'preset' }, 'Kind'), preset, el('label', { for: 'agent-name' }, 'Name'), name, keyBox,
     el('button', { class: 'primary' }, 'Add')),
-    el('p', { class: 'mute small' }, 'API keys are saved on the Setup page or read from environment variables. ' +
+    el('p', { class: 'mute small' }, 'A saved key stays on this machine and is never shown again. Environment variables also work. ' +
       'demo calls no model. remote is for a worker on another machine.'));
 }
 
-function settings(a) {
+function settings(a, keyed) {
   const id = (f) => a.name + '-' + f;
   const input = (f, value, type) => el('input', { id: id(f), type: type || 'text', value: value == null ? '' : value,
     step: type === 'number' ? 'any' : null });
@@ -60,7 +71,16 @@ function settings(a) {
     list.replaceChildren(...found.map((m) => el('option', { value: m })));
     notice(found.length + ' models loaded. Click the Model field to choose.');
   });
-  return el('details', { 'data-id': a.name }, el('summary', { id: 'sum-' + a.name }, 'Settings'),
+  const key = keyField(id('key'));
+  const saveKey = act(async () => {
+    await api('/api/hub/agents/' + a.name + '/key', { key: key.value });
+    await refresh();
+    notice(key.value.trim() ? 'Key saved.' : 'Saved key removed.');
+    key.value = '';
+  });
+  const keyForm = keyed.includes(a.preset) ? el('form', { class: 'row', onsubmit: saveKey },
+    el('label', { for: id('key') }, 'API key'), key, el('button', {}, 'Save key')) : null;
+  return el('details', { 'data-id': a.name }, el('summary', { id: 'sum-' + a.name }, 'Settings'), keyForm,
     el('form', { onsubmit: save },
       el('div', { class: 'fields' }, Object.entries(fields).map(([key, field]) =>
         el('div', {}, el('label', { for: id(key) }, labels[key]), field)), list),
@@ -70,7 +90,7 @@ function settings(a) {
         el('button', { type: 'button', class: 'danger', onclick: remove }, 'Remove'))));
 }
 
-const card = (a) => el('section', { class: 'card' },
+const card = (a, keyed) => el('section', { class: 'card' },
   el('div', { class: 'row spread' }, el('h2', {}, a.name), pill(a.status)),
   el('p', { class: 'mute small' }, a.preset + (a.model ? ' \u00b7 ' + a.model : '')),
   el('p', {}, a.running + ' running \u00b7 ' + a.queued + ' queued \u00b7 ' + number(a.done) + ' done \u00b7 ' + a.dead + ' failed'),
@@ -80,7 +100,7 @@ const card = (a) => el('section', { class: 'card' },
   a.key_needed && !a.key_set ? el('p', { class: 'warn-text small' }, 'No API key found.') : null,
   a.last_error ? el('p', { class: 'warn-text small' }, 'Last error: ' + a.last_error) : null,
   el('p', {}, el('a', { href: '/chat?agent=' + a.name }, 'Chat \u2192')),
-  me.role === 'admin' ? settings(a) : null);
+  me.role === 'admin' ? settings(a, keyed) : null);
 
 function startRun(agents) {
   const names = agents.map((a) => a.name);
@@ -120,6 +140,6 @@ export async function team() {
       el('ul', {}, state.problems.map((p) => el('li', {}, p)))) : null,
     state.agents.length ? startRun(state.agents)
       : empty('No agents yet', 'Add one below. The demo preset needs no key.'),
-    me.role === 'admin' ? addAgent(state.presets) : null,
-    el('div', { class: 'halves' }, state.agents.map(card))];
+    me.role === 'admin' ? addAgent(state.presets, state.keyed) : null,
+    el('div', { class: 'halves' }, state.agents.map((a) => card(a, state.keyed)))];
 }
