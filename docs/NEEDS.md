@@ -37,6 +37,12 @@ agent has to fetch its item and, for an approval, call `authorize` before acting
 - Only an admin may be named `owner`, which is `ABOS_TOKEN`'s name. An older build
   allowed any role. Such a user now gets a 403 everywhere: remove it
   (`python3 -m abos users remove owner`) and add it again under another name.
+- An older build also took a user or agent name ending in a line break, which reads as the
+  name without it. A non-admin user named that way now gets a 403. `users list` shows the
+  break as `\n`; in zsh or bash remove it with `python3 -m abos users remove $'name\n'`.
+- Hub history is kept by user name. Removing a user and adding the same name again, which
+  is how a token is replaced, gives the new token that history. Use a new name for a new
+  person. Names differing in case or in look-alike letters are different users.
 - When a job succeeds, fails or is cancelled, its unused approvals and unanswered
   questions are cancelled.
 - When a job fails over or is reassigned, the same happens to what the earlier agent

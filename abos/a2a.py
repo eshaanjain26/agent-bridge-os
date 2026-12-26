@@ -130,8 +130,9 @@ class Handler(BaseHTTPRequestHandler):
         who = self.server.users.authenticate(self.headers.get("Authorization"))
         if not who:
             return self._send(401, {"error": "A valid bearer token is required."})
-        if rbac.borrows_owner(who):
-            return self._send(403, {"error": rbac.BORROWS_OWNER})
+        refused = rbac.refusal(who)
+        if refused:
+            return self._send(403, {"error": refused})
         ident = None
         try:
             length = int(self.headers.get("Content-Length") or 0)

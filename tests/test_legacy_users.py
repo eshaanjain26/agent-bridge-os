@@ -25,7 +25,7 @@ class LegacyUserTest(unittest.TestCase):
         self.users = self.server.users
 
     def legacy(self, name, role):
-        token = "abos_legacy-%s-%s" % (name, role)
+        token = "abos_legacy-%s-%s" % (name.strip(), role)
         data = self.users._load()
         data[name] = {"role": role, "hash": rbac._hash(token)}
         self.users._save(data)
@@ -83,6 +83,52 @@ class LegacyUserTest(unittest.TestCase):
         self.tokens["box-1"] = self.users.add("box-1", "worker", "claude")
         # past the identity check: the answer is now about the agent itself
         self.assertEqual(self.call(who, "/api/claim", claim)[1], {"error": "Agent is disabled."})
+
+    # ---- look-alike names -----------------------------------------------
+
+    def test_no_name_or_agent_may_end_in_a_newline_or_hold_other_hidden_characters(self):
+        for name in ("owner\n", "alice\n", " owner", "owner ", "owner\r\n", "own\u200ber"):
+            with self.assertRaises(ValueError, msg=repr(name)):
+                self.users.add(name, "member")
+        with self.assertRaises(ValueError):
+            self.users.add("box", "worker", "claude\n")
+
+    def test_an_old_non_admin_name_ending_in_a_newline_is_refused(self):
+        # a member may report under their own name, which here reads as the agent claude
+        for name, role in (("owner\n", "member"), ("claude\n", "member"), ("claude\n", "worker")):
+            who = self.legacy(name, role)
+            status, reply = self.call(who, "/api/me")
+            self.assertEqual(status, 403, (name, role))
+            self.assertIn("remove", reply["error"])
+            self.assertEqual(self.call(who, "/api/hub/trace",
+                                       {"agent": name, "session": "s"})[0], 403)
+            self.users.remove(name)
+
+    def test_an_old_admin_name_ending_in_a_newline_still_gets_in(self):
+        # it may be the only admin, and an admin gains nothing by the name
+        who = self.legacy("root\n", "admin")
+        self.assertEqual(self.call(who, "/api/me")[0], 200)
+
+    def test_other_case_and_look_alike_letters_are_other_people(self):
+        job = self.call("token", "/api/hub/chat", {"agent": "demo", "text": "owner secret"})[1]["id"]
+        self.drain()
+        for name in ("Owner", "\u043ewner", "\uff4fwner"):    # Cyrillic o, fullwidth o
+            self.tokens[name] = self.users.add(name, "member")
+            self.assertEqual(self.call(name, "/api/me")[1]["name"], name)
+            self.assertEqual(self.call(name, "/api/hub/jobs/" + job)[0], 404)
+            self.assertNotIn("owner secret", str(self.call(name, "/api/hub/chat/demo?owner=owner")[1]))
+
+    # ---- removing and adding again, which is also how a token is replaced --
+
+    def test_a_name_added_again_keeps_its_history_and_the_old_token_stops(self):
+        old = self.tokens["carol"] = self.users.add("carol", "member")
+        job = self.call("carol", "/api/hub/chat", {"agent": "demo", "text": "hers"})[1]["id"]
+        self.users.remove("carol")
+        self.tokens["carol"] = self.users.add("carol", "member")
+        self.assertEqual(self.call("carol", "/api/hub/jobs/" + job)[0], 200)
+        self.tokens["old"] = old
+        self.assertEqual(self.call("old", "/api/me")[0], 401)
+        self.assertEqual(self.users.list()["carol"], "member")   # roles only, no hash
 
 
 if __name__ == "__main__":

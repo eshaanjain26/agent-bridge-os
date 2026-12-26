@@ -53,7 +53,8 @@ class Users:
         """Returns the token. It is shown once and cannot be recovered.
 
         A worker token acts for one agent only: `agent`, or else the user name."""
-        if not re.match(r"^[\w.-]{1,40}$", name or ""):
+        # fullmatch, not $, which also matches before a final newline
+        if not re.fullmatch(r"[\w.-]{1,40}", name or ""):
             raise ValueError("name must be 1-40 letters, digits, dot, dash or underscore")
         if role not in ROLES:
             raise ValueError("role must be one of: %s" % ", ".join(ROLES))
@@ -63,7 +64,7 @@ class Users:
         if agent is not None:
             if role != "worker":
                 raise ValueError("only a worker is bound to an agent")
-            if not re.match(r"^[\w.-]{1,40}$", agent):
+            if not re.fullmatch(r"[\w.-]{1,40}", agent):
                 raise ValueError("agent must be 1-40 letters, digits, dot, dash or underscore")
         data = self._load()
         if name in data:
@@ -112,14 +113,20 @@ def _hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def borrows_owner(who):
-    """A non-admin named owner, added before `Users.add` refused it, would pass for
-    ABOS_TOKEN's owner wherever people are told apart by name."""
-    return who[0] == "owner" and who[1] != "admin"
-
-
-BORROWS_OWNER = ("The name owner is ABOS_TOKEN's. An admin must remove this user and add "
-                 "it again under another name.")
+def refusal(who):
+    """Why this (name, role) may not sign in, else None. For users added before `Users.add`
+    refused their names: each would pass for someone else wherever people are told apart by
+    name. An admin gains nothing that way and may be the only one, so is let in."""
+    name, role = who
+    if role == "admin":
+        return None
+    if name.rstrip("\n") == "owner":
+        return ("The name owner is ABOS_TOKEN's. An admin must remove this user and add "
+                "it again under another name.")
+    if name.endswith("\n"):
+        return ("This user name ends in a line break, so it reads as another name. An admin "
+                "must remove this user and add it again without it.")
+    return None
 
 
 def allows(role, permission):
