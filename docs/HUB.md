@@ -88,7 +88,8 @@ so after you change a token, events kept under the old one stay in the file. Eve
 kept by an older version carry no sender mark; they are moved to `spool.jsonl.unbound`
 and never sent. If that file is a link, is not a regular file or is over 5 MB, they stay in
 `spool.jsonl` instead. A full `spool.jsonl` keeps no new events. The reporter says so on
-stderr in both cases. This sends prompts
+stderr in both cases. If `spool.jsonl` itself is a link or not a regular file, it is not
+read or written and new offline events are not kept; otherwise it is made 0600. This sends prompts
 and tool inputs to your hub; key-shaped strings are removed first, but do not rely on
 that for secrets.
 

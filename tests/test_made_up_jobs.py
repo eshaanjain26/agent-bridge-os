@@ -238,6 +238,51 @@ class SpoolBindingTest(BindingBase):
         self.assertIn("NOT kept", said.getvalue())
         self.assertEqual(self.waiting(), ["stale"])
 
+    def test_a_linked_spool_is_not_read_written_or_chmodded(self):
+        target = os.path.join(self.tmp.name, "target")
+        os.symlink(target, self.spool)
+        # a line that would be sent, and one that would force a rewrite of the file
+        mine = "".join(
+            json.dumps(dict(self.event(i), binding=report.binding(self.event(i), t))) + "\n"
+            for i, t in (("mine", self.claude), ("theirs", self.codex)))
+        for exists in (False, True):
+            if exists:
+                with open(target, "w", encoding="utf-8") as handle:
+                    handle.write(mine)
+                os.chmod(target, 0o644)
+            for url in (self.DOWN, self.base):
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    report.deliver(self.event("e%d" % exists), url, self.claude, self.spool)
+                self.assertIn("were not read", said.getvalue())
+                self.assertEqual("NOT kept" in said.getvalue(), url == self.DOWN)
+            self.assertTrue(os.path.islink(self.spool))
+            self.assertEqual(os.path.exists(target), exists)
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), mine)
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o644)
+        self.assertNotIn("mine", self.recorded())
+
+    def test_a_pipe_as_the_spool_does_not_stall(self):
+        os.mkfifo(self.spool)
+        for url in (self.DOWN, self.base):
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                report.deliver(self.event("e"), url, self.claude, self.spool)
+            self.assertIn("were not read", said.getvalue())
+        self.assertEqual(self.recorded(), ["e"])
+
+    def test_an_existing_spool_is_made_private(self):
+        def mode():
+            return os.stat(self.spool).st_mode & 0o777
+
+        report.keep(self.event("theirs"), self.spool, self.codex)
+        os.chmod(self.spool, 0o644)
+        report.keep(self.event("a1"), self.spool, self.claude)                  # append
+        self.assertEqual(mode(), 0o600)
+        os.chmod(self.spool, 0o644)
+        report.deliver(self.event("a2"), self.base, self.claude, self.spool)    # read, rewrite
+        self.assertEqual(mode(), 0o600)
+        self.assertEqual(self.waiting(), ["theirs"])
+
 
 if __name__ == "__main__":
     unittest.main()

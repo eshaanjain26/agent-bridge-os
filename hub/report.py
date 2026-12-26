@@ -56,10 +56,15 @@ def send(events, url, token):
 
 def deliver(event, url, token, spool=SPOOL):
     try:
-        with open(spool, encoding="utf-8") as handle:
+        fd = _open_private(spool, os.O_RDONLY)[0]
+        with os.fdopen(fd, encoding="utf-8") as handle:
             waiting = handle.read().splitlines()
-    except OSError:
+    except FileNotFoundError:
         waiting = []
+    except OSError as error:
+        waiting = []
+        print("report: waiting events in %s were not read (%s)"
+              % (spool, error.strerror or error), file=sys.stderr)
     events, rest, unmarked = [], [], []
     for line in waiting:
         try:
@@ -103,7 +108,9 @@ def deliver(event, url, token, spool=SPOOL):
                     print("report: set aside %d waiting event(s) with no sender mark in %s.unbound"
                           % (len(unmarked), spool), file=sys.stderr)
             if rest:
-                with open(spool, "w", encoding="utf-8") as handle:
+                fd = _open_private(spool, os.O_WRONLY | os.O_CREAT)[0]
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.truncate(0)      # only after the checks in _open_private
                     handle.write("\n".join(rest) + "\n")
             else:
                 os.unlink(spool)
@@ -130,34 +137,44 @@ def binding(event, token):
 
 def keep(event, spool, token):
     os.makedirs(os.path.dirname(spool), mode=0o700, exist_ok=True)
-    if os.path.exists(spool) and os.path.getsize(spool) > MAX_SPOOL:
-        print("report: this event was NOT kept: %s is full (over %d bytes)"
-              % (spool, MAX_SPOOL), file=sys.stderr)
-        return
-    _append([json.dumps(dict(event, binding=binding(event, token)))], spool)
+    try:
+        if not _append([json.dumps(dict(event, binding=binding(event, token)))], spool):
+            print("report: this event was NOT kept: %s is full (over %d bytes)"
+                  % (spool, MAX_SPOOL), file=sys.stderr)
+    except OSError as error:
+        print("report: this event was NOT kept: cannot write %s (%s)"
+              % (spool, error.strerror or error), file=sys.stderr)
 
 
-def _append(lines, path, flags=0):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | flags, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as handle:
-        handle.write("\n".join(lines) + "\n")
-
-
-def _set_aside(lines, path):
-    """Append to the set-aside file only if it is a regular file, not a link, and not
-    yet over the cap; make it 0600. Raises OSError otherwise."""
-    flags = os.O_NOFOLLOW | os.O_NONBLOCK       # non-blocking: a pipe must not stall us
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600)
+def _open_private(path, flags):
+    """Open a regular file that is not a link and make it 0600. Returns (fd, stat);
+    raises OSError otherwise."""
+    # non-blocking: a pipe must not stall us
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise OSError("not a regular file")
         os.fchmod(fd, 0o600)
-        if info.st_size > MAX_SPOOL:
-            raise OSError("it is full")
-    finally:
+    except BaseException:
         os.close(fd)
-    _append(lines, path, flags)
+        raise
+    return fd, info
+
+
+def _append(lines, path):
+    """Append unless the file is already over the cap; say whether the lines went in."""
+    fd, info = _open_private(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    with os.fdopen(fd, "a", encoding="utf-8") as handle:
+        if info.st_size > MAX_SPOOL:
+            return False
+        handle.write("\n".join(lines) + "\n")
+    return True
+
+
+def _set_aside(lines, path):
+    if not _append(lines, path):
+        raise OSError("it is full")
 
 
 def main(argv=None):
