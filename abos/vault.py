@@ -234,7 +234,7 @@ class Vault:
 
     def _write(self, note_id, kind, title, generated, tags=(), sources=(), extra=None):
         """Create or refresh a note. Call with the lock held. Keeps hand edits."""
-        if not ID_RE.match(note_id):
+        if not ID_RE.fullmatch(note_id):
             raise VaultError("Note ids use letters, digits, dot, dash and underscore.")
         path = self._find(note_id) or os.path.join(self.root, kind + "s", note_id + ".md")
         try:
@@ -286,7 +286,7 @@ class Vault:
             if value is not None and not isinstance(value, list):
                 raise VaultError("%s must be a list." % name)
         links = [str(v) for v in links or []]
-        if not all(ID_RE.match(v) for v in links):
+        if not all(ID_RE.fullmatch(v) for v in links):
             raise VaultError("links must be note ids.")
         sources = check_sources(sources)
         if kind in NEEDS_SOURCE and not sources:
@@ -315,7 +315,7 @@ class Vault:
         next_steps = self.clean(str(next_steps or "").strip())[:2000]
         if not summary:
             raise VaultError("A checkpoint needs a summary.")
-        if not ID_RE.match(str(task_id)) or len(str(task_id)) > 100:
+        if not ID_RE.fullmatch(str(task_id)) or len(str(task_id)) > 100:
             raise VaultError("Bad task id.")
         note_id = "checkpoint-%s" % task_id
         entry = {"ts": time.time(), "agent": str(agent)[:40], "summary": summary,

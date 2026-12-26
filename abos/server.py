@@ -262,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
         who = users.authenticate(header)
         if not who:
             raise ApiError(401, "A valid access token is required.")
-        refused = rbac.refusal(who)
+        refused = rbac.refusal(who, users.agent_of(who[0]))
         if refused:
             raise ApiError(403, refused)
         if not rbac.allows(who[1], rbac.permission_for(self.command, path)):

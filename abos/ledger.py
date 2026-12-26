@@ -143,9 +143,9 @@ class Ledger:
                 return self.append(job_id, type, actor, agent, payload, event_id, occurred_at,
                                    supersedes, con)
         for label, value in (("job_id", job_id), ("type", type)):
-            if not isinstance(value, str) or not _NAME.match(value):
+            if not isinstance(value, str) or not _NAME.fullmatch(value):
                 raise LedgerError("%s must be 1-80 letters, digits or . : _ -" % label)
-        if event_id is not None and (not isinstance(event_id, str) or not _NAME.match(event_id)):
+        if event_id is not None and (not isinstance(event_id, str) or not _NAME.fullmatch(event_id)):
             raise LedgerError("event_id must be 1-80 letters, digits or . : _ -")
         payload = {} if payload is None else payload
         if not isinstance(payload, dict):

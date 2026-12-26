@@ -113,10 +113,11 @@ def _hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def refusal(who):
+def refusal(who, agent=""):
     """Why this (name, role) may not sign in, else None. For users added before `Users.add`
     refused their names: each would pass for someone else wherever people are told apart by
-    name. An admin gains nothing that way and may be the only one, so is let in."""
+    name. An admin gains nothing that way and may be the only one, so is let in. `agent` is
+    the one a worker acts for."""
     name, role = who
     if role == "admin":
         return None
@@ -126,6 +127,9 @@ def refusal(who):
     if name.endswith("\n"):
         return ("This user name ends in a line break, so it reads as another name. An admin "
                 "must remove this user and add it again without it.")
+    if role == "worker" and agent.endswith("\n"):
+        return ("This worker's agent name ends in a line break, so it reads as another agent. "
+                "An admin must remove this user and add it again without it.")
     return None
 
 

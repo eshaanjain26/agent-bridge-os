@@ -67,7 +67,7 @@ def check_url(url):
 
 def resolve(name, entry):
     """One hub.json entry -> complete agent settings, or raise ConfigError."""
-    if not NAME_RE.match(name):
+    if not NAME_RE.fullmatch(name):
         raise ConfigError("Agent names use lower case letters, digits and dashes.")
     if not isinstance(entry, dict):
         raise ConfigError("settings must be an object.")
@@ -101,7 +101,7 @@ def resolve(name, entry):
             raise ConfigError("%s must be short text." % field)
     chain = agent["fallbacks"]
     if (not isinstance(chain, list) or name in chain or len(set(map(str, chain))) != len(chain)
-            or not all(isinstance(a, str) and NAME_RE.match(a) for a in chain)):
+            or not all(isinstance(a, str) and NAME_RE.fullmatch(a) for a in chain)):
         raise ConfigError("fallbacks must be a list of other agent names.")
     if agent["type"] in ("openai", "anthropic"):
         agent["base_url"] = check_url(agent["base_url"])

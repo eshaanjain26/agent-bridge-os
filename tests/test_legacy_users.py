@@ -24,10 +24,12 @@ class LegacyUserTest(unittest.TestCase):
         self.server.token = self.tokens["token"] = OWNER_TOKEN
         self.users = self.server.users
 
-    def legacy(self, name, role):
+    def legacy(self, name, role, agent=None):
         token = "abos_legacy-%s-%s" % (name.strip(), role)
         data = self.users._load()
         data[name] = {"role": role, "hash": rbac._hash(token)}
+        if agent is not None:
+            data[name]["agent"] = agent
         self.users._save(data)
         self.tokens[name] = token
         return name
@@ -108,6 +110,35 @@ class LegacyUserTest(unittest.TestCase):
         # it may be the only admin, and an admin gains nothing by the name
         who = self.legacy("root\n", "admin")
         self.assertEqual(self.call(who, "/api/me")[0], 200)
+
+    def test_an_old_worker_bound_to_a_name_ending_in_a_newline_is_refused(self):
+        # the inbox trims the agent's name, so this worker would file and replace approvals
+        # as claude
+        job = self.call("token", "/api/hub/chat", {"agent": "demo", "text": "x"})[1]["id"]
+        asked = {"job_id": job, "kind": "approval", "agent": "claude", "title": "t",
+                 "action": {"do": "a"}, "idempotency_key": "real"}
+        real = self.call("token", "/api/needs", asked)[1]["id"]
+        who = self.legacy("box", "worker", "claude\n")
+        forged = dict(asked, agent="claude\n", action={"do": "b"}, idempotency_key="forged")
+        status, reply = self.call(who, "/api/needs", forged)
+        self.assertEqual(status, 403, reply)
+        self.assertIn("remove", reply["error"])
+        self.assertEqual(self.server.inbox.needs.get(real)["state"], "pending")
+
+    def test_an_old_worker_bound_to_such_a_name_is_refused_over_a2a(self):
+        server = a2a.make_server(self.server.hub.queue, self.users, ["demo"], port=0)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.legacy("box", "worker", "claude\n")
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d/" % server.server_address[1], data=b"{}",
+            headers={"Authorization": "Bearer " + self.tokens["box"],
+                     "Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=10)
+        self.assertEqual(caught.exception.code, 403)
+        self.assertIn("line break", caught.exception.read().decode())
 
     def test_other_case_and_look_alike_letters_are_other_people(self):
         job = self.call("token", "/api/hub/chat", {"agent": "demo", "text": "owner secret"})[1]["id"]

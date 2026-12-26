@@ -40,6 +40,9 @@ agent has to fetch its item and, for an approval, call `authorize` before acting
 - An older build also took a user or agent name ending in a line break, which reads as the
   name without it. A non-admin user named that way now gets a 403. `users list` shows the
   break as `\n`; in zsh or bash remove it with `python3 -m abos users remove $'name\n'`.
+  The same build took a worker's `--agent` ending in a line break. That worker now gets a 403
+  too, and `users list` does not show the binding: look for `\n` in `<data>/users.json`,
+  then remove the user and add it again.
 - Hub history is kept by user name. Removing a user and adding the same name again, which
   is how a token is replaced, gives the new token that history. Use a new name for a new
   person. Names differing in case or in look-alike letters are different users.

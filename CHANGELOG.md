@@ -7,6 +7,9 @@
   See `docs/NEEDS.md`.
 - User and agent names can no longer end in a line break, which let a non-admin be added as
   `owner` or as an agent's name. Such a non-admin user now gets a 403.
+- The same applies to a worker bound to an agent name ending in a line break, which could
+  file and replace approvals as that agent. Ledger job, type and event ids, vault note ids
+  and links, and hub agent and fallback names can no longer end in a line break either.
 - Failover and reassignment cancel what the earlier agent asked and had not used, and a
   worker token can only supersede or tombstone ledger events it wrote itself.
 - Needs you page: questions, approvals, blocked agents, failed jobs and unknown outcomes,

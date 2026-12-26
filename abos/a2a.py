@@ -130,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
         who = self.server.users.authenticate(self.headers.get("Authorization"))
         if not who:
             return self._send(401, {"error": "A valid bearer token is required."})
-        refused = rbac.refusal(who)
+        refused = rbac.refusal(who, self.server.users.agent_of(who[0]))
         if refused:
             return self._send(403, {"error": refused})
         ident = None
