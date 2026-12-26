@@ -1,5 +1,6 @@
 """The hub: provider failures, failover, outages, team runs, remote workers, visibility."""
 import http.client
+import io
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -370,6 +372,36 @@ class ServerTest(unittest.TestCase):
                 break
         self.assertFalse(os.path.exists(spool))
         self.assertEqual(stored().count("old"), 60)
+
+    def test_a_waiting_event_the_hub_would_refuse_does_not_take_the_batch_with_it(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "claude", "session": "bad", "kind": "note", "name": "old"}
+        report.keep(dict(event, id="no-agent", agent=""), spool, "")
+        report.keep(dict(event, id="no-session", session=""), spool, "")
+        report.keep(dict(event, id="good"), spool, "")
+        report.deliver(dict(event, id="new", name="new"), self.base, "", spool)
+        self.assertEqual([r["name"] for r in self.call("/api/hub/activity?session=bad")[1]],
+                         ["old", "new"])
+        self.assertFalse(os.path.exists(spool))
+
+    def test_a_waiting_event_with_a_huge_field_is_cut_and_sent(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "claude", "session": "long", "kind": "note", "name": "n" * 2_000_000}
+        report.keep(dict(event, id="old"), spool, "")
+        report.deliver(dict(event, id="new", name="new"), self.base, "", spool)
+        self.assertEqual([r["name"] for r in self.call("/api/hub/activity?session=long")[1]],
+                         ["n" * 120, "new"])
+        self.assertFalse(os.path.exists(spool))
+
+    def test_only_a_reply_that_refuses_the_event_itself_drops_it(self):
+        event = {"agent": "claude", "session": "s", "kind": "note", "id": "e"}
+        for code, kept in ((400, False), (413, False), (404, True), (405, True), (408, True),
+                           (429, True)):
+            spool = os.path.join(self.dir, "spool%d.jsonl" % code)
+            error = urllib.error.HTTPError(self.base, code, "no", {}, io.BytesIO(b""))
+            with mock.patch.object(report, "send", side_effect=error):
+                report.deliver(event, self.base, "", spool)
+            self.assertEqual(os.path.exists(spool), kept, code)
 
     def test_report_script_never_fails_its_caller(self):
         env = dict(os.environ, HOME=self.dir, ABOS_URL="http://127.0.0.1:9")

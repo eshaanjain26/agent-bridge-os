@@ -38,6 +38,7 @@ BATCH = 100
 BATCH_BYTES = 256_000     # of encoded events in one send; the hub refuses a body over 1 MiB
 MAX_DEPTH = 20      # events are flat; far deeper ones overflow json part way through a send
 TOO_DEEP = "(nested too deep)"
+FIELD_MAX = 4000    # of a text field as sent; the hub keeps no more of any
 REPLY_MAX = 65536   # a hub reply is tiny; never read more of one than this
 SEND_DEADLINE = 5.0  # seconds for a whole send and its reply
 LOCK_WAIT = 1.0     # seconds; the lock is only held to change the spool, never while sending
@@ -112,8 +113,13 @@ def _send_in_time(events, url, token):
 
 
 def _clean(event):
-    """A copy with every lone surrogate made U+FFFD. JSON can spell one, UTF-8 cannot."""
-    return json.loads(re.sub("[\ud800-\udfff]", "\ufffd", json.dumps(event, ensure_ascii=False)))
+    """A copy with every lone surrogate made U+FFFD (JSON can spell one, UTF-8 cannot) and no
+    text field longer than the hub keeps, so a huge one cannot make the event too big to send."""
+    event = json.loads(re.sub("[\ud800-\udfff]", "\ufffd", json.dumps(event, ensure_ascii=False)))
+    for key in ("session", "kind", "name", "detail"):     # not agent: a token must match it
+        if isinstance(event.get(key), str):
+            event[key] = event[key][:FIELD_MAX]
+    return event
 
 
 def _too_deep(value):
@@ -154,7 +160,7 @@ def deliver(event, url, token, spool=SPOOL):
         waiting = []
         print("report: waiting events in %s were not read (%s)"
               % (spool, error.strerror or error), file=sys.stderr)
-    events, taken, unmarked = [], set(), set()
+    events, taken, unmarked, unusable = [], set(), set(), set()
     size = len(json.dumps(event))       # the new event always goes
     for line in waiting:
         try:
@@ -167,6 +173,9 @@ def deliver(event, url, token, spool=SPOOL):
         if not isinstance(mark, str):
             unmarked.add(line)      # nobody knows whose it was, so nobody may send it
         elif not (other or mark != binding(old, token) or len(events) >= BATCH - 1):
+            if not (old.get("agent") and old.get("session")):
+                unusable.add(line)  # the hub would refuse the whole batch, new event and all
+                continue
             old = _clean(old)
             length = len(json.dumps(old))       # as send() will encode it
             if size + length <= BATCH_BYTES:    # else it waits for a later send
@@ -182,8 +191,9 @@ def deliver(event, url, token, spool=SPOOL):
             print("report refused: %s (--agent takes your user name, or a worker token's agent)"
                   % refusal, file=sys.stderr)
             return
-        if 400 <= error.code < 500 and error.code not in (401, 403):
+        if error.code in (400, 413):
             return      # the hub will never accept these; do not keep them
+        # anything else (a wrong --url, a busy or slow server) may pass later
         keep(event, spool, token)
     except (OSError, ValueError, http.client.HTTPException):   # the last: a broken reply
         keep(event, spool, token)
@@ -192,7 +202,10 @@ def deliver(event, url, token, spool=SPOOL):
             try:
                 with _locked(spool) as locked:
                     if locked:
-                        _clear_sent(spool, taken, unmarked)
+                        _clear_sent(spool, taken | unusable, unmarked)
+                        if unusable:
+                            print("report: dropped %d waiting event(s) with no agent or session, "
+                                  "which the hub refuses" % len(unusable), file=sys.stderr)
                     else:       # they are sent again later; the hub stores each id once
                         print("report: %s is locked; sent events stay in it for now" % spool,
                               file=sys.stderr)
