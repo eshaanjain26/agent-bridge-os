@@ -1,6 +1,7 @@
 """Nothing can be asked, approved or used for a job that does not exist, and a
 worker reports activity only as its own agent."""
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import threading
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -527,6 +529,45 @@ class SpoolBindingTest(BindingBase):
                 self.assertEqual(said.getvalue(), "", (depth, key))
                 self.assertEqual(len(self.waiting()), 1, (depth, key))
                 os.unlink(self.spool)
+
+    def refused(self, body):
+        """urlopen as it is when the hub answers 403 with this body."""
+        def urlopen(request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, body)
+        return mock.patch.object(report.urllib.request, "urlopen", urlopen)
+
+    def cut_short(self):
+        return mock.Mock(read=mock.Mock(side_effect=http.client.IncompleteRead(b"{")))
+
+    def test_an_unreadable_403_reply_keeps_the_event(self):
+        deep = b"[" * 100000 + b"]" * 100000
+        bodies = (io.BytesIO(b'{"error":' + deep + b"}"), io.BytesIO(deep),
+                  io.BytesIO(b"<html>"), io.BytesIO(b'{"error": "no"}'), self.cut_short())
+        for n, body in enumerate(bodies):
+            with self.refused(body), contextlib.redirect_stderr(io.StringIO()) as said:
+                report.deliver(self.event("e%d" % n), self.base, self.claude, self.spool)
+            self.assertEqual(said.getvalue(), "", n)
+            self.assertEqual(self.waiting(), ["e%d" % i for i in range(n + 1)])
+        report.deliver(self.event("up"), self.base, self.claude, self.spool)
+        self.assertEqual(self.recorded(), ["e0", "e1", "e2", "e3", "e4", "up"])
+        self.assertFalse(os.path.exists(self.spool))
+
+    def test_a_refused_name_is_still_dropped(self):
+        body = io.BytesIO(b'{"error": "This token may only report as codex"}')
+        with self.refused(body), contextlib.redirect_stderr(io.StringIO()) as said:
+            report.deliver(self.event("e"), self.base, self.claude, self.spool)
+        self.assertIn("report refused", said.getvalue())
+        self.assertFalse(os.path.exists(self.spool))
+
+    def test_a_broken_success_reply_keeps_the_event_and_the_waiting_ones(self):
+        report.keep(self.event("a1"), self.spool, self.claude)
+        before = self.contents()
+        for n, fault in enumerate((http.client.IncompleteRead(b"{"),
+                                   http.client.BadStatusLine("junk"))):
+            with mock.patch.object(report, "send", side_effect=fault):
+                report.deliver(self.event("b%d" % n), self.base, self.claude, self.spool)
+            self.assertTrue(self.contents().startswith(before))
+        self.assertEqual(self.waiting(), ["a1", "b0", "b1"])
 
     def two_waiting(self):
         """One event the next claude sender takes and one it must leave; returns the bytes."""

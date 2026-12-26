@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import fcntl
 import hmac
+import http.client
 import json
 import os
 import re
@@ -130,7 +131,7 @@ def deliver(event, url, token, spool=SPOOL):
         if error.code < 500 and error.code not in (401, 403):
             return      # the hub will never accept these; do not keep them
         keep(event, spool, token)
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):   # the last: a broken reply
         keep(event, spool, token)
     else:
         if waiting:
@@ -240,8 +241,8 @@ def _name_refusal(error):
         return ""
     try:
         reason = str(json.loads(error.read())["error"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return ""
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException):
+        return ""       # no reason we can read, so the event is kept
     names = ("This token may only report as ", "This token may only act as agent ")
     return reason if reason.startswith(names) else ""
 
