@@ -107,12 +107,15 @@ def deliver(event, url, token, spool=SPOOL):
                               file=sys.stderr)
             except FileNotFoundError:
                 pass            # another sender already emptied it
+            except OSError as error:    # sent again later; the hub stores each id once
+                print("report: %s was not rewritten (%s); it is as it was"
+                      % (spool, error.strerror or error), file=sys.stderr)
 
 
 def _clear_sent(spool, taken, unmarked):
     """Call with the lock held. Read the spool again, so that events added while we were
     sending are kept, then drop what was sent and set aside what has no sender mark."""
-    fd = _open_private(spool, os.O_RDONLY)[0]
+    fd, seen = _open_private(spool, os.O_RDONLY)
     with os.fdopen(fd, encoding="utf-8") as handle:
         current = handle.read().splitlines()
     rest, aside = [], []
@@ -133,12 +136,34 @@ def _clear_sent(spool, taken, unmarked):
             print("report: set aside %d waiting event(s) with no sender mark in %s.unbound"
                   % (len(aside), spool), file=sys.stderr)
     if rest:
-        fd = _open_private(spool, os.O_WRONLY | os.O_CREAT)[0]
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.truncate(0)      # only after the checks in _open_private
-            handle.write("\n".join(rest) + "\n")
+        _replace(spool, rest, seen)
     else:
         os.unlink(spool)
+
+
+def _replace(spool, lines, seen):
+    """Call with the lock held. Swap in a whole new spool, so that dying part way leaves
+    the old one. `seen` is the stat of the spool that `lines` came from."""
+    temp = spool + ".tmp"
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(temp)     # left by a sender that was killed; the lock makes it ours
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)       # whatever the umask is
+            handle.write("\n".join(lines) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        now = os.lstat(spool)
+        # keep() appends without the lock if it must, so look for that too
+        if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino, now.st_size) != (
+                seen.st_dev, seen.st_ino, seen.st_size):
+            raise OSError("it changed while being rewritten")
+        os.replace(temp, spool)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
 
 
 def _is_event(line):

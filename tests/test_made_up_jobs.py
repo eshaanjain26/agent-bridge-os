@@ -4,6 +4,9 @@ import contextlib
 import io
 import json
 import os
+import signal
+import stat
+import subprocess
 import sys
 import threading
 import unittest
@@ -367,6 +370,113 @@ class SpoolBindingTest(BindingBase):
         report.deliver(self.event("a2"), self.base, self.claude, self.spool)    # read, rewrite
         self.assertEqual(mode(), 0o600)
         self.assertEqual(self.waiting(), ["theirs"])
+
+    def two_waiting(self):
+        """One event the next claude sender takes and one it must leave; returns the bytes."""
+        report.keep(self.event("theirs"), self.spool, self.codex)
+        report.keep(self.event("mine"), self.spool, self.claude)
+        return self.contents()
+
+    def contents(self):
+        with open(self.spool, "rb") as handle:
+            return handle.read()
+
+    def send_nothing(self):
+        with mock.patch.object(report, "send", lambda *_: None), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            report.deliver(self.event("up"), self.base, self.claude, self.spool)
+        return said.getvalue()
+
+    def test_a_failure_before_the_rename_leaves_the_spool_as_it_was(self):
+        before = self.two_waiting()
+        for step in ("fchmod", "fsync", "replace"):
+            real = getattr(os, step)
+
+            def fail(*args, step=step, real=real):
+                # fchmod is also used on the spool and lock; fail only on the new file
+                if step != "fchmod" or os.path.exists(self.spool + ".tmp"):
+                    raise OSError("simulated")
+                return real(*args)
+
+            with mock.patch.object(os, step, fail):
+                self.assertIn("was not rewritten (simulated)", self.send_nothing(), step)
+            self.assertEqual(self.contents(), before, step)
+            self.assertFalse(os.path.exists(self.spool + ".tmp"), step)
+        with mock.patch.object(os, "fsync", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.send_nothing()
+        self.assertEqual(self.contents(), before)
+        self.assertFalse(os.path.exists(self.spool + ".tmp"))
+
+    def test_a_rewrite_swaps_in_a_private_file_and_leaves_no_temp(self):
+        before = self.two_waiting()
+        old = os.stat(self.spool).st_ino
+        mask = os.umask(0o777)
+        try:
+            self.assertEqual(self.send_nothing(), "")
+        finally:
+            os.umask(mask)
+        self.assertEqual(self.contents(), before.splitlines(True)[0])
+        self.assertEqual(os.stat(self.spool).st_mode & 0o777, 0o600)
+        self.assertNotEqual(os.stat(self.spool).st_ino, old)    # renamed over, not truncated
+        self.assertFalse(os.path.exists(self.spool + ".tmp"))
+
+    def test_a_sender_killed_before_the_rename_loses_nothing(self):
+        before = self.two_waiting()
+        script = (
+            "import os, signal, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from hub import report\n"
+            "report.send = lambda *_: None\n"
+            "os.replace = lambda *_: os.kill(os.getpid(), signal.SIGKILL)\n"
+            "report.deliver({'agent': 'claude', 'id': 'up'}, '', sys.argv[2], sys.argv[3])\n")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        done = subprocess.run([sys.executable, "-c", script, root, self.claude, self.spool],
+                              timeout=30)
+        self.assertEqual(done.returncode, -signal.SIGKILL)
+        self.assertEqual(self.contents(), before)
+        self.assertEqual(os.stat(self.spool + ".tmp").st_mode & 0o777, 0o600)   # left over
+        self.assertEqual(self.send_nothing(), "")               # the next sender clears it
+        self.assertFalse(os.path.exists(self.spool + ".tmp"))
+        self.assertEqual(self.waiting(), ["theirs"])
+
+    def test_a_link_or_pipe_left_as_the_temp_file_is_not_used(self):
+        target = os.path.join(self.tmp.name, "target")
+        for plant in (lambda: os.symlink(target, self.spool + ".tmp"),
+                      lambda: os.mkfifo(self.spool + ".tmp")):
+            self.two_waiting()
+            plant()
+            self.assertEqual(self.send_nothing(), "")
+            self.assertFalse(os.path.exists(target))
+            self.assertFalse(os.path.lexists(self.spool + ".tmp"))
+            self.assertEqual(set(self.waiting()), {"theirs"})
+
+    def test_a_spool_that_changes_during_the_rewrite_is_not_renamed_over(self):
+        target = os.path.join(self.tmp.name, "target")
+
+        def link():
+            os.rename(self.spool, target)
+            os.symlink(target, self.spool)
+
+        def pipe():
+            os.unlink(self.spool)
+            os.mkfifo(self.spool)
+
+        def append():       # keep() does this when it cannot get the lock
+            with open(self.spool, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(self.event("late")) + "\n")
+
+        for change, check in (
+                (append, lambda: self.assertEqual(self.waiting(), ["theirs", "mine", "late"])),
+                (link, lambda: self.assertTrue(os.path.islink(self.spool))),
+                (pipe, lambda: self.assertTrue(stat.S_ISFIFO(os.lstat(self.spool).st_mode)))):
+            if os.path.exists(self.spool):
+                os.unlink(self.spool)
+            self.two_waiting()
+            with mock.patch.object(os, "fsync", lambda _: change()):
+                self.assertIn("it changed while being rewritten", self.send_nothing())
+            check()
+            self.assertFalse(os.path.exists(self.spool + ".tmp"))
 
 
 if __name__ == "__main__":
