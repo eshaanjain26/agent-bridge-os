@@ -375,6 +375,60 @@ class SpoolBindingTest(BindingBase):
         self.assertEqual(mode(), 0o600)
         self.assertEqual(self.waiting(), ["theirs"])
 
+    def raw_line(self, ident, token, **extra):
+        """A marked line with its text written as is, not as \\u escapes."""
+        event = dict(self.event(ident), detail="a\u2028b\u2029c", **extra)
+        event["binding"] = report.binding(event, token)
+        return json.dumps(event, ensure_ascii=False).encode()
+
+    def sent_by(self, ident, token):
+        sent = []
+        with mock.patch.object(report, "send", lambda events, *_: sent.extend(events)):
+            report.deliver(self.event(ident), self.base, token, self.spool)
+        return sent
+
+    def test_raw_line_separators_in_text_survive_a_rewrite_and_are_sent_once(self):
+        theirs = self.raw_line("theirs", self.codex) + b"\n"
+        with open(self.spool, "wb") as handle:
+            handle.write(self.raw_line("mine", self.claude) + b"\n" + theirs)
+
+        sent = self.sent_by("up1", self.claude)
+        self.assertEqual([e["id"] for e in sent], ["mine", "up1"])
+        self.assertEqual(sent[0]["detail"], "a\u2028b\u2029c")
+        self.assertEqual(self.contents(), theirs)       # not sent, left byte for byte
+
+        self.assertEqual([e["id"] for e in self.sent_by("up2", self.claude)], ["up2"])
+        sent = self.sent_by("up3", self.codex)
+        self.assertEqual([e["id"] for e in sent], ["theirs", "up3"])
+        self.assertEqual(sent[0]["detail"], "a\u2028b\u2029c")
+        self.assertFalse(os.path.exists(self.spool))
+
+    def test_raw_line_separators_in_an_event_with_no_id_do_not_stop_it_being_sent(self):
+        with open(self.spool, "wb") as handle:
+            handle.write(self.raw_line(None, self.claude) + b"\n")
+        sent = self.sent_by("up", self.claude)
+        self.assertEqual([e["detail"] for e in sent], ["a\u2028b\u2029c", "up"])
+        self.assertTrue(sent[0]["id"])
+        self.assertFalse(os.path.exists(self.spool))
+
+    def test_raw_line_separators_in_an_unmarked_line_are_set_aside_whole(self):
+        line = json.dumps(dict(self.event("old"), detail="a\u2028b\u2029c"),
+                          ensure_ascii=False).encode() + b"\n"
+        with open(self.spool, "wb") as handle:
+            handle.write(line)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.sent_by("up", self.claude)
+        self.assertIn("set aside 1", said.getvalue())
+        with open(self.spool + ".unbound", "rb") as handle:
+            self.assertEqual(handle.read(), line)
+
+    def test_crlf_lines_are_sent_or_kept_with_their_endings(self):
+        theirs = self.raw_line("theirs", self.codex) + b"\r\n"
+        with open(self.spool, "wb") as handle:
+            handle.write(self.raw_line("mine", self.claude) + b"\r\n" + b"\xff\r\n" + theirs)
+        self.assertEqual([e["id"] for e in self.sent_by("up", self.claude)], ["mine", "up"])
+        self.assertEqual(self.contents(), theirs)
+
     def test_bytes_that_are_not_utf8_do_not_lose_the_next_event(self):
         def marked(ident):
             event = self.event(ident)

@@ -230,9 +230,17 @@ def deliver(event, url, token, spool=SPOOL):
 
 
 def _waiting(spool):
-    fd = _open_private(spool, os.O_RDONLY)[0]
-    with os.fdopen(fd, encoding="utf-8", errors="surrogateescape") as handle:
-        return handle.read().splitlines()
+    return _lines(_open_private(spool, os.O_RDONLY)[0])
+
+
+def _lines(fd):
+    """The spool's lines, split at \\n alone: JSON allows U+2028 and the like inside a string,
+    and a \\r stays on its line so a rewrite puts it back. Closes fd."""
+    with os.fdopen(fd, encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        lines = handle.read().split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
 
 
 def _lacks_id(line, token):
@@ -253,11 +261,7 @@ def _give_ids(spool, token):
             if not locked:
                 return
             fd, seen = _open_private(spool, os.O_RDONLY)
-            with os.fdopen(fd, encoding="utf-8", errors="surrogateescape",
-                           newline="") as handle:       # and \r is not turned into \n
-                lines = handle.read().split("\n")
-            if lines[-1] == "":
-                lines.pop()
+            lines = _lines(fd)
             for index, line in enumerate(lines):
                 if _lacks_id(line, token):
                     old = dict(_parse(line), id=uuid.uuid4().hex)
@@ -275,10 +279,8 @@ def _clear_sent(spool, taken, unmarked):
     """Call with the lock held. Read the spool again, so that events added while we were
     sending are kept, then drop what was sent and set aside what has no sender mark."""
     fd, seen = _open_private(spool, os.O_RDONLY)
-    with os.fdopen(fd, encoding="utf-8", errors="surrogateescape") as handle:
-        current = handle.read().splitlines()
     rest, aside = [], []
-    for line in current:
+    for line in _lines(fd):
         if line in unmarked:
             aside.append(line)
         elif line not in taken and _is_event(line):
