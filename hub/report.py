@@ -14,6 +14,8 @@ is down, events are kept in ~/.agent-bridge/spool.jsonl and sent next time, but
 only by a sender using the same token (or also none) as when they were kept.
 """
 import argparse
+import contextlib
+import fcntl
 import hmac
 import json
 import os
@@ -29,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SPOOL = os.path.expanduser("~/.agent-bridge/spool.jsonl")
 MAX_SPOOL = 5_000_000
 BATCH = 100
+LOCK_WAIT = 1.0     # seconds; the lock is only held to change the spool, never while sending
 HOOKS = {"UserPromptSubmit": "prompt", "PostToolUse": "tool", "PostToolUseFailure": "error",
          "Stop": "done", "SubagentStop": "done", "SessionStart": "started", "SessionEnd": "ended",
          "Notification": "note"}
@@ -65,7 +68,7 @@ def deliver(event, url, token, spool=SPOOL):
         waiting = []
         print("report: waiting events in %s were not read (%s)"
               % (spool, error.strerror or error), file=sys.stderr)
-    events, rest, unmarked = [], [], []
+    events, taken, unmarked = [], set(), set()
     for line in waiting:
         try:
             old = json.loads(line)
@@ -75,11 +78,10 @@ def deliver(event, url, token, spool=SPOOL):
         except (ValueError, AttributeError, TypeError):
             continue
         if not isinstance(mark, str):
-            unmarked.append(line)   # nobody knows whose it was, so nobody may send it
-        elif other or mark != binding(old, token) or len(events) >= BATCH - 1:
-            rest.append(line)
-        else:
+            unmarked.add(line)      # nobody knows whose it was, so nobody may send it
+        elif not (other or mark != binding(old, token) or len(events) >= BATCH - 1):
             events.append(old)
+            taken.add(line)
     events.append(event)
     try:
         send(events, url, token)
@@ -96,24 +98,79 @@ def deliver(event, url, token, spool=SPOOL):
         keep(event, spool, token)
     else:
         if waiting:
-            if unmarked:
-                try:
-                    _set_aside(unmarked, spool + ".unbound")
-                except OSError as error:
-                    rest = unmarked + rest      # not lost, still never sent, tried again next time
-                    print("report: could not set aside %d waiting event(s) with no sender mark in "
-                          "%s.unbound (%s); left in %s"
-                          % (len(unmarked), spool, error.strerror or error, spool), file=sys.stderr)
-                else:
-                    print("report: set aside %d waiting event(s) with no sender mark in %s.unbound"
-                          % (len(unmarked), spool), file=sys.stderr)
-            if rest:
-                fd = _open_private(spool, os.O_WRONLY | os.O_CREAT)[0]
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.truncate(0)      # only after the checks in _open_private
-                    handle.write("\n".join(rest) + "\n")
-            else:
-                os.unlink(spool)
+            try:
+                with _locked(spool) as locked:
+                    if locked:
+                        _clear_sent(spool, taken, unmarked)
+                    else:       # they are sent again later; the hub stores each id once
+                        print("report: %s is locked; sent events stay in it for now" % spool,
+                              file=sys.stderr)
+            except FileNotFoundError:
+                pass            # another sender already emptied it
+
+
+def _clear_sent(spool, taken, unmarked):
+    """Call with the lock held. Read the spool again, so that events added while we were
+    sending are kept, then drop what was sent and set aside what has no sender mark."""
+    fd = _open_private(spool, os.O_RDONLY)[0]
+    with os.fdopen(fd, encoding="utf-8") as handle:
+        current = handle.read().splitlines()
+    rest, aside = [], []
+    for line in current:
+        if line in unmarked:
+            aside.append(line)
+        elif line not in taken and _is_event(line):
+            rest.append(line)
+    if aside:
+        try:
+            _set_aside(aside, spool + ".unbound")
+        except OSError as error:
+            rest = aside + rest         # not lost, still never sent, tried again next time
+            print("report: could not set aside %d waiting event(s) with no sender mark in "
+                  "%s.unbound (%s); left in %s"
+                  % (len(aside), spool, error.strerror or error, spool), file=sys.stderr)
+        else:
+            print("report: set aside %d waiting event(s) with no sender mark in %s.unbound"
+                  % (len(aside), spool), file=sys.stderr)
+    if rest:
+        fd = _open_private(spool, os.O_WRONLY | os.O_CREAT)[0]
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.truncate(0)      # only after the checks in _open_private
+            handle.write("\n".join(rest) + "\n")
+    else:
+        os.unlink(spool)
+
+
+def _is_event(line):
+    try:
+        return isinstance(json.loads(line), dict)
+    except ValueError:
+        return False
+
+
+@contextlib.contextmanager
+def _locked(spool):
+    """Hold the spool's lock file (the spool itself is unlinked when emptied, so it cannot
+    carry the lock). Yields False if the lock cannot be had in time."""
+    fd, held = None, False
+    try:
+        fd = _open_private(spool + ".lock", os.O_RDWR | os.O_CREAT)[0]
+        deadline = time.monotonic() + LOCK_WAIT
+        while not held:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.01)
+    except OSError:
+        pass
+    try:
+        yield held
+    finally:
+        if fd is not None:
+            os.close(fd)        # closing releases the lock
 
 
 def _name_refusal(error):
@@ -138,7 +195,10 @@ def binding(event, token):
 def keep(event, spool, token):
     os.makedirs(os.path.dirname(spool), mode=0o700, exist_ok=True)
     try:
-        if not _append([json.dumps(dict(event, binding=binding(event, token)))], spool):
+        # appended even if the lock cannot be had: that is no worse than not keeping it
+        with _locked(spool):
+            kept = _append([json.dumps(dict(event, binding=binding(event, token)))], spool)
+        if not kept:
             print("report: this event was NOT kept: %s is full (over %d bytes)"
                   % (spool, MAX_SPOOL), file=sys.stderr)
     except OSError as error:

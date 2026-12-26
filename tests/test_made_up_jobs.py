@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -229,6 +230,90 @@ class SpoolBindingTest(BindingBase):
         self.assertIn("it is full", said)
         self.assertEqual(os.path.getsize(aside), 300)
         self.assertEqual(self.waiting(), ["old"])
+
+    def test_an_event_kept_while_another_is_sending_survives(self):
+        report.keep(self.event("a1"), self.spool, self.claude)
+
+        def send(events, *_):       # a second reporter finds the hub down mid-send
+            other = threading.Thread(target=report.keep, args=(
+                self.event("late"), self.spool, self.claude))
+            other.start()
+            other.join(5)
+            self.assertFalse(other.is_alive())      # the lock is not held while sending
+
+        with mock.patch.object(report, "send", send):
+            report.deliver(self.event("a2"), self.base, self.claude, self.spool)
+        self.assertEqual(self.waiting(), ["late"])
+
+    def test_overlapping_senders_store_once_and_do_not_send_again(self):
+        report.keep(self.event("a1"), self.spool, self.claude)
+        with open(self.spool, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(self.event("unmarked")) + "\n")
+        real, sent = report.send, []
+        both = threading.Barrier(2)     # both have read the spool before either rewrites it
+
+        def send(events, url, token):
+            sent.append([e["id"] for e in events])
+            both.wait(5)
+            real(events, url, token)
+
+        with mock.patch.object(report, "send", send), \
+                contextlib.redirect_stderr(io.StringIO()):
+            senders = [threading.Thread(target=report.deliver, args=(
+                self.event(i), self.base, self.claude, self.spool)) for i in ("b1", "b2")]
+            for sender in senders:
+                sender.start()
+            for sender in senders:
+                sender.join(10)
+        # both may transmit the waiting event; the hub stores its id once
+        self.assertEqual(sorted(sent), [["a1", "b1"], ["a1", "b2"]])
+        self.assertEqual(self.recorded(), ["a1", "b1", "b2"])
+        self.assertFalse(os.path.exists(self.spool))
+        self.assertEqual(self.waiting(self.spool + ".unbound"), ["unmarked"])
+        with mock.patch.object(report, "send", lambda events, *_: sent.append(
+                [e["id"] for e in events])):
+            report.deliver(self.event("c"), self.base, self.claude, self.spool)
+        self.assertEqual(sent[-1], ["c"])
+
+    def test_events_kept_during_many_sends_are_all_accounted_for(self):
+        report.keep(self.event("first"), self.spool, self.claude)
+        sent = []
+        with mock.patch.object(report, "send", lambda events, *_: sent.extend(
+                e["id"] for e in events)):
+            def add():
+                for n in range(150):
+                    report.keep(self.event("k%d" % n), self.spool, self.claude)
+
+            def drain():
+                for n in range(150):
+                    report.deliver(self.event("d%d" % n), self.base, self.claude, self.spool)
+
+            threads = [threading.Thread(target=add), threading.Thread(target=drain)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(60)
+        left = self.waiting() if os.path.exists(self.spool) else []
+        expected = {"first"} | {"%s%d" % (p, n) for p in "kd" for n in range(150)}
+        self.assertEqual(set(sent) | set(left), expected)
+        self.assertEqual(len(sent), len(set(sent)))
+
+    def test_a_held_or_linked_lock_loses_nothing(self):
+        report.keep(self.event("a1"), self.spool, self.claude)
+        self.assertEqual(os.stat(self.spool + ".lock").st_mode & 0o777, 0o600)
+        with mock.patch.object(report, "LOCK_WAIT", 0.05), report._locked(self.spool) as held, \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertTrue(held)
+            report.deliver(self.event("a2"), self.base, self.claude, self.spool)
+            report.keep(self.event("a3"), self.spool, self.claude)
+        self.assertIn("is locked", said.getvalue())
+        self.assertEqual(self.waiting(), ["a1", "a3"])
+        os.unlink(self.spool + ".lock")
+        target = os.path.join(self.tmp.name, "target")
+        os.symlink(target, self.spool + ".lock")
+        report.keep(self.event("a4"), self.spool, self.claude)
+        self.assertEqual(self.waiting(), ["a1", "a3", "a4"])
+        self.assertFalse(os.path.exists(target))
 
     def test_an_event_dropped_at_the_spool_cap_is_announced(self):
         report.keep(self.event("stale"), self.spool, self.codex)
