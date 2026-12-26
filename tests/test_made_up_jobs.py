@@ -180,6 +180,64 @@ class SpoolBindingTest(BindingBase):
         self.assertEqual(self.waiting(aside), ["old"])
         self.assertEqual(os.stat(aside).st_mode & 0o777, 0o600)
 
+    def unmarked_then_delivered(self):
+        """Leave one unmarked entry waiting, send a new event, return what was printed."""
+        with open(self.spool, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(self.event("old")) + "\n")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            report.deliver(self.event("up"), self.base, self.claude, self.spool)
+        self.assertEqual(self.recorded(), ["up"])
+        return said.getvalue()
+
+    def test_a_linked_set_aside_file_is_not_followed_and_nothing_is_lost(self):
+        target = os.path.join(self.tmp.name, "target")
+        for exists in (False, True):
+            if exists:
+                with open(target, "w", encoding="utf-8") as handle:
+                    handle.write("mine\n")
+                os.chmod(target, 0o644)
+            if not os.path.islink(self.spool + ".unbound"):
+                os.symlink(target, self.spool + ".unbound")
+            self.assertIn("could not set aside 1", self.unmarked_then_delivered())
+            self.assertEqual(self.waiting(), ["old"])
+            self.assertEqual(os.path.exists(target), exists)
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "mine\n")
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o644)
+
+    def test_a_pipe_as_the_set_aside_file_does_not_stall(self):
+        os.mkfifo(self.spool + ".unbound")
+        self.assertIn("could not set aside 1", self.unmarked_then_delivered())
+        self.assertEqual(self.waiting(), ["old"])
+
+    def test_an_existing_set_aside_file_is_made_private(self):
+        aside = self.spool + ".unbound"
+        with open(aside, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(self.event("older")) + "\n")
+        os.chmod(aside, 0o644)
+        self.assertIn("set aside 1", self.unmarked_then_delivered())
+        self.assertEqual(os.stat(aside).st_mode & 0o777, 0o600)
+        self.assertEqual(self.waiting(aside), ["older", "old"])
+
+    def test_a_full_set_aside_file_stops_growing_and_says_so(self):
+        aside = self.spool + ".unbound"
+        with open(aside, "w", encoding="utf-8") as handle:
+            handle.write("x" * 300)
+        with mock.patch.object(report, "MAX_SPOOL", 200):
+            said = self.unmarked_then_delivered()
+        self.assertIn("could not set aside 1", said)
+        self.assertIn("it is full", said)
+        self.assertEqual(os.path.getsize(aside), 300)
+        self.assertEqual(self.waiting(), ["old"])
+
+    def test_an_event_dropped_at_the_spool_cap_is_announced(self):
+        report.keep(self.event("stale"), self.spool, self.codex)
+        with mock.patch.object(report, "MAX_SPOOL", 10), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            report.deliver(self.event("new"), self.DOWN, self.claude, self.spool)
+        self.assertIn("NOT kept", said.getvalue())
+        self.assertEqual(self.waiting(), ["stale"])
+
 
 if __name__ == "__main__":
     unittest.main()

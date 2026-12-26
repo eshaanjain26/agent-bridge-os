@@ -17,6 +17,7 @@ import argparse
 import hmac
 import json
 import os
+import stat
 import sys
 import time
 import urllib.error
@@ -91,9 +92,16 @@ def deliver(event, url, token, spool=SPOOL):
     else:
         if waiting:
             if unmarked:
-                _append(unmarked, spool + ".unbound")
-                print("report: set aside %d waiting event(s) with no sender mark in %s.unbound"
-                      % (len(unmarked), spool), file=sys.stderr)
+                try:
+                    _set_aside(unmarked, spool + ".unbound")
+                except OSError as error:
+                    rest = unmarked + rest      # not lost, still never sent, tried again next time
+                    print("report: could not set aside %d waiting event(s) with no sender mark in "
+                          "%s.unbound (%s); left in %s"
+                          % (len(unmarked), spool, error.strerror or error, spool), file=sys.stderr)
+                else:
+                    print("report: set aside %d waiting event(s) with no sender mark in %s.unbound"
+                          % (len(unmarked), spool), file=sys.stderr)
             if rest:
                 with open(spool, "w", encoding="utf-8") as handle:
                     handle.write("\n".join(rest) + "\n")
@@ -123,14 +131,33 @@ def binding(event, token):
 def keep(event, spool, token):
     os.makedirs(os.path.dirname(spool), mode=0o700, exist_ok=True)
     if os.path.exists(spool) and os.path.getsize(spool) > MAX_SPOOL:
+        print("report: this event was NOT kept: %s is full (over %d bytes)"
+              % (spool, MAX_SPOOL), file=sys.stderr)
         return
     _append([json.dumps(dict(event, binding=binding(event, token)))], spool)
 
 
-def _append(lines, path):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+def _append(lines, path, flags=0):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | flags, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
+
+
+def _set_aside(lines, path):
+    """Append to the set-aside file only if it is a regular file, not a link, and not
+    yet over the cap; make it 0600. Raises OSError otherwise."""
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK       # non-blocking: a pipe must not stall us
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("not a regular file")
+        os.fchmod(fd, 0o600)
+        if info.st_size > MAX_SPOOL:
+            raise OSError("it is full")
+    finally:
+        os.close(fd)
+    _append(lines, path, flags)
 
 
 def main(argv=None):
