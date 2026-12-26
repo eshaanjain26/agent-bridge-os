@@ -6,10 +6,12 @@ import io
 import json
 import os
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -531,10 +533,10 @@ class SpoolBindingTest(BindingBase):
                 os.unlink(self.spool)
 
     def refused(self, body):
-        """urlopen as it is when the hub answers 403 with this body."""
-        def urlopen(request, timeout):
+        """The opener as it is when the hub answers 403 with this body."""
+        def refuse(opener, request, *args, **kwargs):
             raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, body)
-        return mock.patch.object(report.urllib.request, "urlopen", urlopen)
+        return mock.patch.object(report.urllib.request.OpenerDirector, "open", refuse)
 
     def cut_short(self):
         return mock.Mock(read=mock.Mock(side_effect=http.client.IncompleteRead(b"{")))
@@ -568,6 +570,47 @@ class SpoolBindingTest(BindingBase):
                 report.deliver(self.event("b%d" % n), self.base, self.claude, self.spool)
             self.assertTrue(self.contents().startswith(before))
         self.assertEqual(self.waiting(), ["a1", "b0", "b1"])
+
+    @contextlib.contextmanager
+    def raw_hub(self, head, body=b"", forever=False):
+        """A hub that answers one request with exactly these bytes."""
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def answer():
+            conn = server.accept()[0]
+            with conn, contextlib.suppress(OSError):
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 " + head + b"\r\nConnection: close\r\n\r\n" + body)
+                stop = time.monotonic() + 10
+                while forever and time.monotonic() < stop:
+                    conn.sendall(b"x" * 65536)
+
+        thread = threading.Thread(target=answer)
+        thread.start()
+        yield "http://127.0.0.1:%d" % server.getsockname()[1]
+        thread.join(15)
+
+    def test_a_reply_of_impossible_or_endless_size_loses_no_event(self):
+        sizes = [(b"Content-Length: %d" % n, b"{}") for n in (10 ** 15, 10 ** 30)]
+        sizes += [(b"Transfer-Encoding: chunked", b"%x\r\nab" % n) for n in (10 ** 15, 10 ** 30)]
+        cases = [(status, header, body, False)
+                 for status in (b"200 OK", b"403 Forbidden") for header, body in sizes]
+        cases += [(b"%d Moved\r\nLocation: /x" % code, b"Content-Length: %d" % 10 ** 30, b"", False)
+                  for code in (301, 302, 303, 307, 308)]
+        cases += [(b"403 Forbidden", b"X: y", b"", True),
+                  (b"302 Found\r\nLocation: /x", b"X: y", b"", True),
+                  # a whole refusal inside a reply that was cut short is not to be believed
+                  (b"403 Forbidden", b"Content-Length: 500",
+                   b'{"error": "This token may only report as codex"}', False)]
+        for n, (status, header, body, forever) in enumerate(cases):
+            with self.raw_hub(status + b"\r\n" + header, body, forever) as url:
+                report.deliver(self.event("e%d" % n), url, self.claude, self.spool)
+            self.assertEqual(self.waiting(), ["e%d" % n], (status, header, body))
+            os.unlink(self.spool)
+        with self.raw_hub(b"200 OK", forever=True) as url:     # accepted, so not kept
+            report.deliver(self.event("big"), url, self.claude, self.spool)
+        self.assertFalse(os.path.exists(self.spool))
 
     def two_waiting(self):
         """One event the next claude sender takes and one it must leave; returns the bytes."""

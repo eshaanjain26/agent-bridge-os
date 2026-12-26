@@ -35,6 +35,7 @@ MAX_SPOOL = 5_000_000
 BATCH = 100
 MAX_DEPTH = 20      # events are flat; far deeper ones overflow json part way through a send
 TOO_DEEP = "(nested too deep)"
+REPLY_MAX = 65536   # a hub reply is tiny; never read more of one than this
 LOCK_WAIT = 1.0     # seconds; the lock is only held to change the spool, never while sending
 HOOKS = {"UserPromptSubmit": "prompt", "PostToolUse": "tool", "PostToolUseFailure": "error",
          "Stop": "done", "SubagentStop": "done", "SessionStart": "started", "SessionEnd": "ended",
@@ -54,14 +55,31 @@ def from_hook(data, agent):
             "detail": detail}
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib reads a redirect's whole body, then follows a POST as a GET, which delivers
+    nothing. So a redirect is left as an error, and the event is kept."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+def _read(reply):
+    """The start of a reply, at most REPLY_MAX bytes, whatever size it says it is.
+    IncompleteRead if it ends before its Content-Length."""
+    body = reply.read(REPLY_MAX)
+    if len(body) < REPLY_MAX and getattr(reply, "length", None):
+        raise http.client.IncompleteRead(body)      # read(n) alone does not say so
+    return body
+
+
 def send(events, url, token):
     headers = {"Content-Type": "application/json", "X-ABOS": "1"}
     if token:
         headers["Authorization"] = "Bearer " + token
     request = urllib.request.Request(url.rstrip("/") + "/api/hub/trace",
                                      data=json.dumps({"events": events}).encode(), headers=headers)
-    with urllib.request.urlopen(request, timeout=2) as reply:
-        reply.read()
+    with urllib.request.build_opener(_NoRedirect).open(request, timeout=2) as reply:
+        _read(reply)
 
 
 def _clean(event):
@@ -128,7 +146,7 @@ def deliver(event, url, token, spool=SPOOL):
             print("report refused: %s (--agent takes your user name, or a worker token's agent)"
                   % refusal, file=sys.stderr)
             return
-        if error.code < 500 and error.code not in (401, 403):
+        if 400 <= error.code < 500 and error.code not in (401, 403):
             return      # the hub will never accept these; do not keep them
         keep(event, spool, token)
     except (OSError, ValueError, http.client.HTTPException):   # the last: a broken reply
@@ -240,7 +258,7 @@ def _name_refusal(error):
     if error.code != 403:
         return ""
     try:
-        reason = str(json.loads(error.read())["error"])
+        reason = str(json.loads(_read(error))["error"])
     except (OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException):
         return ""       # no reason we can read, so the event is kept
     names = ("This token may only report as ", "This token may only act as agent ")
