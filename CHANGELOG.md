@@ -79,6 +79,7 @@
 - Hub actions are written to the audit log with who did them.
 - Monitor and Audit pages, a side navigation and a dark theme.
 - An agent out of allowance or credit is rested until its reset time, and queued work that has not started moves to its fallbacks.
+- First run leads to adding an agent or trying the demo; API keys can be pasted on the Team page.
 - `hermes-cli` preset. The `gemini` preset now uses `gemini-flash-lite-latest`.
 
 ## Unreleased (command page)

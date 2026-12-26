@@ -1,5 +1,5 @@
 // Home page: health at a glance, what to do next, and the agent list.
-import { api, el, header, panel, stat, table, pill, number } from './core.js';
+import { api, act, el, me, header, panel, stat, table, pill, number } from './core.js';
 
 const LINKS = [
   ['/setup', 'Setup wizard', 'Detect CLIs, sign in, add keys, switch agents on.'],
@@ -19,15 +19,26 @@ function attention(health) {
   return items;
 }
 
+// First run: no agent anywhere yet.
+function welcome() {
+  const demo = act(async () => {
+    await api('/api/hub/agents/demo', { preset: 'demo' });
+    location.assign('/chat');
+  });
+  return el('div', { class: 'hero' },
+    el('div', {}, el('h2', {}, 'Add your first agent'),
+      el('p', {}, 'Paste an API key, or pick a tool already signed in on this machine. The demo needs neither.')),
+    me.role === 'admin' ? el('div', { class: 'row' },
+      el('a', { class: 'button primary', href: '/team' }, 'Add an agent'),
+      el('button', { type: 'button', onclick: demo }, 'Try the demo')) : null);
+}
+
 export async function overview() {
-  const [h, agents] = await Promise.all([api('/api/health'), api('/api/agents')]);
+  const [h, agents, hub] = await Promise.all([api('/api/health'), api('/api/agents'), api('/api/hub/state')]);
   const issues = attention(h);
   return [
     header('Overview', 'One local control plane for your agents.'),
-    h.agents.enabled === 0 ? el('div', { class: 'hero' },
-      el('div', {}, el('h2', {}, 'No agents enabled yet'),
-        el('p', {}, 'The setup wizard takes you through each one. Skip any you do not use.')),
-      el('a', { class: 'button primary', href: '/setup' }, 'Start setup')) : null,
+    hub.agents.length === 0 && h.agents.enabled === 0 ? welcome() : null,
     issues.length ? el('div', { class: 'card alert' }, el('h2', {}, 'Needs attention'),
       el('ul', {}, issues.map((i) => el('li', {}, i)))) : null,
     el('div', { class: 'grid' },

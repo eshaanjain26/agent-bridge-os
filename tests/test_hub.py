@@ -510,6 +510,43 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
 
 
+class AgentKeyTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        with mock.patch.dict(os.environ, {"ABOS_DATA_DIR": self.dir}):
+            self.server = server.make_server(0, self.dir)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+
+    def post(self, path, body):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1])
+        connection.request("POST", path, json.dumps(body),
+                           {"Content-Type": "application/json", "X-ABOS": "1"})
+        reply = connection.getresponse()
+        return reply.status, reply.read().decode()
+
+    def test_a_key_is_saved_used_and_never_shown_or_carried_over(self):
+        hub, secret = self.server.hub, "not-a-real-key-0123456789"
+        self.post("/api/hub/agents/g", {"preset": "groq"})
+        status, text = self.post("/api/hub/agents/g/key", {"key": secret})
+        self.assertEqual(status, 200)
+        self.assertNotIn(secret, text)
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": ""}):
+            self.assertEqual(hub.key(hub.agent("g")), secret)
+            self.assertNotIn(secret, open(os.path.join(self.dir, "audit.jsonl")).read())
+            self.post("/api/hub/agents/g/delete", {})
+            self.post("/api/hub/agents/g", {"preset": "groq"})
+            self.assertEqual(hub.key(hub.agent("g")), "")
+
+    def test_agents_whose_address_can_change_take_no_key(self):
+        self.post("/api/hub/agents/l", {"preset": "openai-compatible", "model": "m"})
+        self.assertEqual(self.post("/api/hub/agents/l/key", {"key": "not-a-real-key-01"})[0], 400)
+        self.post("/api/hub/agents/g", {"preset": "groq"})
+        self.assertEqual(self.post("/api/hub/agents/g/key", {"key": "bad\r\nkey-123456"})[0], 400)
+
+
 class AccessTest(unittest.TestCase):
     TOKEN = "t" * 24
 

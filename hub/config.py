@@ -58,6 +58,16 @@ class ConfigError(ValueError):
     pass
 
 
+def takes_key(preset):
+    """API presets with a fixed address: a key saved for them can only reach that vendor."""
+    return PRESETS[preset]["type"] in ("openai", "anthropic") and preset not in EDITABLE_URL
+
+
+def secret_id(name, preset):
+    # the preset is part of the id, so a re-created agent never sends a key to another vendor
+    return "hub:%s:%s" % (name, preset)
+
+
 def check_url(url):
     parts = urlsplit(str(url))
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username:
