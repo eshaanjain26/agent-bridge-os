@@ -380,6 +380,7 @@ class Queue:
                 "UPDATE jobs SET status='queued',lease_token=NULL,"
                 "attempts=attempts-1,continuations=continuations+? WHERE id=?",
                 (int(not free), job_id))
+            self._await_children(con, job_id)
             return True
 
     def fail(self, job_id, token, reason, resumed=False, retry=True):
@@ -412,6 +413,7 @@ class Queue:
                 "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
                 "attempts=attempts-1,continuations=continuations+? WHERE id=?",
                 (until, _text(reason), 1 if cooldown_s else 0, job_id))
+            self._await_children(con, job_id)
             if cooldown_s:
                 con.execute("INSERT OR REPLACE INTO cooldown VALUES(?,?)",
                             (job["agent"], until))
@@ -429,6 +431,7 @@ class Queue:
             "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
             "attempts=attempts-?,continuations=continuations+? WHERE id=?",
             (self.clock() + wait, _text(reason), int(resumed), int(resumed and not free), job["id"]))
+        self._await_children(con, job["id"])
 
     def _kill(self, con, job_id, reason):
         con.execute("UPDATE jobs SET status='dead',reason=?,finished_at=?,lease_token=NULL"
@@ -452,6 +455,15 @@ class Queue:
         if not open_children:
             con.execute("UPDATE jobs SET status='queued' WHERE id=? AND status='waiting'",
                         (parent_id,))
+
+    def _await_children(self, con, job_id):
+        """A queued job with an unfinished sub-job waits for it instead. A leased
+        one is left alone: its attempt may finish, and this is applied if it
+        comes back to the queue."""
+        con.execute(
+            "UPDATE jobs SET status='waiting' WHERE id=? AND status='queued' AND EXISTS"
+            " (SELECT 1 FROM jobs AS child WHERE child.parent_id=jobs.id"
+            " AND child.status NOT IN ('done','dead'))", (job_id,))
 
     def _children(self, con, job_id):
         return [{"id": r["id"], "title": r["title"], "status": r["status"],
@@ -514,6 +526,7 @@ class Queue:
                 "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
                 "attempts=attempts-1,payload=? WHERE id=?",
                 (self.clock() + delay, _text(reason[:2000]), _dumps(payload), job_id))
+            self._await_children(con, job_id)
             return True
 
     def reassign(self, job_id, token, agent, payload, reason):
@@ -531,6 +544,7 @@ class Queue:
                 "UPDATE jobs SET status='queued',agent=?,payload=?,reason=?,lease_token=NULL,"
                 "attempts=0,not_before=0,cache_key=NULL WHERE id=?",
                 (agent, _dumps(payload), _text(reason[:2000]), job_id))
+            self._await_children(con, job_id)
             return True
 
     def set_priority(self, job_id, priority):
@@ -659,11 +673,9 @@ class Queue:
             # A parent with an unfinished sub-job waits for it, whichever of the two
             # was revived, and in whichever order.
             for revived_id in revived:
-                con.execute(
-                    "UPDATE jobs SET status='waiting' WHERE status='queued' AND"
-                    " (id=? OR id=(SELECT parent_id FROM jobs WHERE id=?)) AND EXISTS"
-                    " (SELECT 1 FROM jobs AS child WHERE child.parent_id=jobs.id"
-                    " AND child.status NOT IN ('done','dead'))", (revived_id, revived_id))
+                self._await_children(con, revived_id)
+                self._await_children(con, con.execute(
+                    "SELECT parent_id FROM jobs WHERE id=?", (revived_id,)).fetchone()[0])
             return len(revived)
 
     def _public(self, row):
