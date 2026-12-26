@@ -94,9 +94,12 @@ successful report from the same token. One with no `binding` is moved to
 `spool.jsonl.unbound`; one whose `id` or `binding` no longer match stays in
 `spool.jsonl`, unsent and without a message. The hub keeps the first copy of an `id`, so
 a change to an event it already has is not stored. A line changed while its report was
-being sent is moved to `spool.jsonl.edited`, and the reporter says so. One changed at any
-other time may leave `spool.jsonl` without a message. To record the correction, report it
-as a new event with `report.py --kind` (it gets a new `id`; the first one stays).
+being sent, or one the hub answers it already holds with other content (as after a lost
+reply), is moved to `spool.jsonl.edited`, and the reporter says so. If that file cannot be
+written, the line stays in `spool.jsonl` until it can. To record the correction, report it
+as a new event with `report.py --kind` (it gets a new `id`; the first one stays). A change
+to `at` alone is not noticed. A hub older than the reporter does not answer this, so there
+a line changed outside its send leaves `spool.jsonl` without a message.
 Of two waiting copies of one `id`, the later one in the file is sent.
 With a token, a waiting event is sent only by a report under the same `--agent` name, so
 one kept under a mistyped name stays in `spool.jsonl` without a message. A worker token is

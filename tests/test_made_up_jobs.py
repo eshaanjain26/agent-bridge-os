@@ -1106,6 +1106,73 @@ class SpoolBindingTest(BindingBase):
         self.edit_during_send(detail="corrected")
         self.assertIn(b"corrected", self.contents())
 
+    def lose_the_reply(self):
+        """Keep an event the hub already has, as when its reply never arrives."""
+        real = report._send_in_time
+
+        def sent_unheard(*args):
+            real(*args)
+            raise TimeoutError("no reply")
+
+        with mock.patch.object(report, "_send_in_time", sent_unheard):
+            report.deliver(dict(self.event("old"), detail="typo"), self.base, self.claude,
+                           self.spool)
+
+    def send_next(self, ident="next"):
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            report.deliver(self.event(ident), self.base, self.claude, self.spool)
+        return said.getvalue()
+
+    def correct(self):
+        with open(self.spool, "rb") as handle:
+            text = handle.read()
+        with open(self.spool, "wb") as handle:
+            handle.write(text.replace(b'"typo"', b'"corrected"'))
+
+    def set_aside_details(self):
+        with open(self.spool + ".edited", encoding="utf-8") as handle:
+            return [json.loads(line)["detail"] for line in handle]
+
+    def test_a_line_changed_after_a_lost_reply_is_set_aside(self):
+        self.lose_the_reply()
+        self.correct()
+        self.assertIn("NOT stored", self.send_next())
+        self.assertEqual(self.recorded(), ["next", "typo"])     # first copy, no new id
+        self.assertEqual(self.set_aside_details(), ["corrected"])
+        self.assertFalse(os.path.exists(self.spool))
+
+    def test_an_unchanged_line_sent_again_is_dropped_quietly(self):
+        self.lose_the_reply()
+        self.assertEqual(self.send_next(), "")
+        self.assertEqual(self.recorded(), ["next", "typo"])
+        self.assertFalse(os.path.exists(self.spool))
+        self.assertFalse(os.path.exists(self.spool + ".edited"))
+
+    def test_a_changed_line_stays_until_it_can_be_set_aside(self):
+        os.mkdir(self.spool + ".edited")
+        report.keep(dict(self.event("old"), detail="typo"), self.spool, self.claude)
+        self.edit_during_send(detail="corrected")
+        for ident in ("next1", "next2"):
+            self.assertIn("could not set aside", self.send_next(ident))
+            self.assertIn(b"corrected", self.contents())
+        os.rmdir(self.spool + ".edited")
+        self.send_next("next3")
+        self.assertEqual(self.set_aside_details(), ["corrected"])
+        self.assertFalse(os.path.exists(self.spool))
+
+    def test_the_hub_names_a_changed_repeat_only_to_its_sender(self):
+        def post(token, detail):
+            event = dict(self.event("old"), detail=detail)
+            return self.call("/api/hub/trace", {"events": [event]}, token=token)[1]
+
+        other = self.bound("w3", "claude")
+        self.assertNotIn("changed", post(self.claude, "typo"))
+        self.assertNotIn("changed", post(self.claude, "typo"))
+        self.assertNotIn("changed", post(other, "corrected"))
+        self.assertEqual(post(self.claude, "corrected")["changed"], ["old"])
+        self.assertEqual(self.recorded(), ["typo"])
+
     def tear(self):
         """A whole waiting event, then half of one, as a killed append leaves it."""
         report.keep(self.event("a1"), self.spool, self.claude)

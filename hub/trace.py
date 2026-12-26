@@ -75,13 +75,20 @@ class Trace:
     def event(self, agent, kind, name="", detail="", job_id=None, run_id=None, source="hub",
               session=None, input_tokens=None, output_tokens=None, ext_id=None, at=None,
               owner=""):
+        """True if ext_id is already held for this owner and source with other content,
+        so what was passed here is not stored."""
         # secrets are removed before anything is written
-        self.run("INSERT OR IGNORE INTO events(at,job_id,run_id,agent,source,session,kind,name,"
-                 "detail,input_tokens,output_tokens,ext_id,owner) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                 at or self.clock(), job_id, run_id, str(agent)[:60], source, session,
-                 str(kind)[:40], self.clean(str(name or ""))[:120],
-                 self.clean(str(detail or ""))[:MAX_DETAIL], input_tokens, output_tokens, ext_id,
-                 owner)
+        content = (str(agent)[:60], session, str(kind)[:40], self.clean(str(name or ""))[:120],
+                   self.clean(str(detail or ""))[:MAX_DETAIL], input_tokens, output_tokens)
+        if self.run("INSERT OR IGNORE INTO events(at,job_id,run_id,source,ext_id,owner,agent,"
+                    "session,kind,name,detail,input_tokens,output_tokens)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    at or self.clock(), job_id, run_id, source, ext_id, owner, *content):
+            return False
+        held = self.rows("SELECT agent,session,kind,name,detail,input_tokens,output_tokens"
+                         " FROM events WHERE ext_id=? AND owner=? AND source=?",
+                         ext_id, owner, source)
+        return bool(held) and tuple(held[0].values()) != content
 
     def events(self, job_id=None, run_id=None, session=None, limit=500, owner=None):
         where, value = (("job_id", job_id) if job_id else ("run_id", run_id) if run_id

@@ -85,19 +85,27 @@ def send(events, url, token):
     request = urllib.request.Request(url.rstrip("/") + "/api/hub/trace",
                                      data=json.dumps({"events": events}).encode(), headers=headers)
     with urllib.request.build_opener(_NoRedirect).open(request, timeout=2) as reply:
-        _read(reply)
+        return _read(reply)
+
+
+def _changed(reply):
+    """The ids the hub says it holds with other content; none if the reply does not say."""
+    try:
+        return {ident for ident in json.loads(reply)["changed"] if isinstance(ident, str)}
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return set()
 
 
 def _send_in_time(events, url, token):
-    """send(), but TimeoutError after SEND_DEADLINE in all: the socket timeout is per read, so
+    """send() and its reply, but TimeoutError after SEND_DEADLINE in all: the socket timeout is per read, so
     a reply sent a byte at a time never trips it. A refusal's reason is read here too, as
     error.refusal, so the deadline covers it. A thread left behind dies with the process."""
-    failed = []
+    failed, replies = [], []
 
     def run():
         try:
             try:
-                send(events, url, token)
+                replies.append(send(events, url, token))
             except urllib.error.HTTPError as error:
                 error.refusal = _name_refusal(error)
                 raise
@@ -111,6 +119,7 @@ def _send_in_time(events, url, token):
         raise TimeoutError("the hub took too long")     # an OSError: the event is kept
     if failed:
         raise failed.pop()      # not left in the list: that would be a reference cycle
+    return replies[0]
 
 
 def _clean(event):
@@ -203,7 +212,7 @@ def deliver(event, url, token, spool=SPOOL):
               "%s; left there" % (held, spool), file=sys.stderr)
     events.append(event)
     try:
-        _send_in_time(events, url, token)
+        reply = _send_in_time(events, url, token)
     except urllib.error.HTTPError as error:
         refusal = error.refusal
         if refusal:     # sending it again cannot help, so say why and do not keep it
@@ -220,10 +229,14 @@ def deliver(event, url, token, spool=SPOOL):
         keep(event, spool, token)
     else:
         if waiting:
+            # sent, but not stored: the hub had the id already, with other content
+            changed = _changed(reply)
+            refused = {line for line in taken - set(older)
+                       if str(_parse(line).get("id"))[:100] in changed}
             try:
                 with _locked(spool) as locked:
                     if locked:
-                        _clear_sent(spool, token, taken, unmarked, unusable)
+                        _clear_sent(spool, token, taken, refused, unmarked, unusable)
                     else:      # they are sent again later; the hub stores each id once
                         print("report: %s is locked; sent events stay in it for now" % spool,
                               file=sys.stderr)
@@ -310,11 +323,12 @@ def _give_ids(spool, token):
               % (spool, error.strerror or error), file=sys.stderr)
 
 
-def _clear_sent(spool, token, taken, unmarked, unusable):
+def _clear_sent(spool, token, taken, refused, unmarked, unusable):
     """Call with the lock held. Read the spool again, so that events added while we were
     sending are kept, then drop what was sent and set aside what has no sender mark, cannot
-    be read, or is `unusable` (no agent or session). A line changed after its id was sent is
-    set aside too: the hub keeps the first copy. Only blank lines are discarded."""
+    be read, or is `unusable` (no agent or session). A line changed after its id was sent, or
+    `refused` because the hub holds other content under its id, is set aside too: the hub
+    keeps the first copy. Only blank lines are discarded."""
     fd, seen = _open_private(spool, os.O_RDONLY)
     rest, aside, unreadable, edited = [], [], [], []
     sent = {_marked_id(line, token) for line in taken} - {None}
@@ -323,6 +337,8 @@ def _clear_sent(spool, token, taken, unmarked, unusable):
     for line in lines:
         if line in unmarked:
             aside.append(line)
+        elif line in refused:
+            edited.append(line)
         elif line in taken:
             continue
         elif _marked_id(line, token) in sent:
