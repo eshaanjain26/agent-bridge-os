@@ -10,7 +10,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from bridgeq.queue import Backpressure
+from bridgeq.queue import Backpressure, Unstorable
 
 from . import __version__, rbac
 
@@ -86,6 +86,8 @@ def dispatch(queue, agents, user, role, method, params):
                 "idempotency_key": "a2a:%s:%s" % (user, message.get("messageId") or uuid.uuid4().hex)})
         except Backpressure as error:
             raise RpcError(-32000, str(error))
+        except Unstorable as error:
+            raise RpcError(-32602, str(error))
         return task_view(queue.get(job_id))
     job = _owned(queue, params.get("id"), user, role)
     if method == "tasks/cancel":

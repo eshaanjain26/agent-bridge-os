@@ -12,7 +12,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from .queue import Queue, _dumps
+from .queue import Queue, Unstorable, _dumps, is_text
 
 AGENT = "hermes"
 # Real agentbus Hermes records (read from bin/agentbus.py and the message files,
@@ -82,6 +82,7 @@ def eligible(message):
     """A Hermes task record (type "task") with an id and a side-effect free kind."""
     return (message.get("to") == AGENT and message.get("type") == "task"
             and isinstance(message.get("id"), str) and bool(message["id"])
+            and is_text(message["id"])
             and _safe(message.get("payload")))
 
 
@@ -134,7 +135,10 @@ class Ingress:
             stored = json.loads(con.execute(
                 "SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()[0])
         # True = same id, different content. The new content is NOT queued.
-        record["payload_changed"] = stored != json.loads(_dumps(spec["payload"]))
+        try:
+            record["payload_changed"] = stored != json.loads(_dumps(spec["payload"]))
+        except Unstorable:      # cannot be stored, so it is not what was
+            record["payload_changed"] = True
         record["created"] = created
         return record
 

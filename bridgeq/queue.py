@@ -53,14 +53,37 @@ class Backpressure(Exception):
     """The queue is full; submit again later."""
 
 
+class Unstorable(ValueError):
+    """Refused: storing it would change which thing it names, or drop a value."""
+
+
+def is_text(value):
+    """False for text holding a lone surrogate, or argument bytes that are not UTF-8."""
+    try:
+        value.encode()
+    except UnicodeError:
+        return False
+    return True
+
+
 def _text(value):
     """Text with every lone surrogate made U+FFFD: JSON can spell one, the database cannot
     hold it. Anything that is not text is returned as it is."""
     return re.sub("[\ud800-\udfff]", "\ufffd", value) if isinstance(value, str) else value
 
 
+def _distinct(pairs):
+    if len(dict(pairs)) < len(pairs):
+        raise Unstorable("two keys differ only in a lone surrogate")
+    return dict(pairs)
+
+
 def _dumps(value):
-    return _text(json.dumps(value, ensure_ascii=False, sort_keys=True))
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    text = _text(raw)
+    if text != raw:     # keys that were different may be the same now: never merge them
+        json.loads(text, object_pairs_hook=_distinct)
+    return text
 
 
 def outcome_unknown(job):
@@ -127,6 +150,11 @@ class Queue:
         if not agent or not isinstance(agent, str):
             raise ValueError("job needs an agent")
         idem = spec.get("idempotency_key")
+        # Identifiers are matched exactly, so they are never rewritten as other text is.
+        for name, value in (("agent", agent), ("lane", spec.get("lane")),
+                            ("idempotency_key", idem)):
+            if isinstance(value, str) and not is_text(value):
+                raise Unstorable("%s is not valid text" % name)
         if idem:
             row = con.execute("SELECT id FROM jobs WHERE idem_key=?", (idem,)).fetchone()
             if row:
@@ -135,6 +163,8 @@ class Queue:
         after = []
         for ref in spec.get("after") or []:
             dep = keys.get(ref, ref)
+            if isinstance(dep, str) and not is_text(dep):
+                raise Unstorable("after is not valid text")
             row = con.execute("SELECT status FROM jobs WHERE id=?", (dep,)).fetchone()
             if not row:
                 raise ValueError("unknown dependency: %s" % ref)

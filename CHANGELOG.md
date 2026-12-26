@@ -54,6 +54,11 @@
   one was lost and the job run again, or ended, with the whole text in the failure reason. A
   submitted batch or Hermes task holding one in its text was never queued. `show`, `requeue`
   and `ingress ack` refuse an id that is not valid text instead of crashing.
+- `bridgeq` refuses a job whose agent, lane, idempotency key or dependency holds a lone
+  surrogate, with a one line message (A2A: invalid params). Nothing is queued. These are matched
+  exactly, so they are not rewritten. A Hermes task with such an id is not taken.
+- `bridgeq` refuses JSON keys that differ only in a lone surrogate instead of keeping the last
+  value. A submit is refused; a worker answer or checkpoint counts as a failed attempt.
 
 ## Unreleased
 

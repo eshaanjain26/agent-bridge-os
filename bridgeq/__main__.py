@@ -8,20 +8,11 @@ from pathlib import Path
 
 from . import context, dashboard, worker
 from .ingress import Ingress, from_message
-from .queue import Backpressure, Queue, chunk
+from .queue import Backpressure, Queue, Unstorable, chunk, is_text
 
 ROOT = Path(__file__).resolve().parent.parent
 def load_config(path):
     return json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
-
-
-def is_text(value):
-    """False for an argument holding bytes that are not UTF-8: no stored id can match it."""
-    try:
-        value.encode()
-    except UnicodeError:
-        return False
-    return True
 
 
 def expand(entries, config):
@@ -86,6 +77,9 @@ def main(argv=None):
         except Backpressure as exc:
             print("backpressure: %s" % exc, file=sys.stderr)
             return 75
+        except Unstorable as exc:
+            print("bridgeq: %s" % exc, file=sys.stderr)
+            return 1
         return 0
     queue = Queue(args.db, config.get("limits"))
 
@@ -100,6 +94,9 @@ def main(argv=None):
         except Backpressure as exc:
             print("backpressure: %s" % exc, file=sys.stderr)
             return 75
+        except Unstorable as exc:
+            print("bridgeq: %s" % exc, file=sys.stderr)
+            return 1
     elif args.cmd == "run":
         if not config.get("agents"):
             p.error("run needs --config with an agents section")
