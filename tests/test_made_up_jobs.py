@@ -516,6 +516,56 @@ class SpoolBindingTest(BindingBase):
             self.assertEqual([(e["id"], e["extra"]) for e in sent],
                              [(down, report.TOO_DEEP), (up, report.TOO_DEEP)])
 
+    def test_an_event_at_the_depth_limit_is_not_kept_and_then_dropped(self):
+        for depth in range(report.MAX_DEPTH - 2, report.MAX_DEPTH + 2):
+            value = "v"
+            for _ in range(depth):
+                value = [value]
+            down = "down%d" % depth
+            report.deliver(dict(self.event(down), name=value), self.DOWN, self.claude, self.spool)
+            sent = []
+            with mock.patch.object(report, "send", lambda events, *_: sent.extend(events)):
+                report.deliver(self.event("up"), self.base, self.claude, self.spool)
+            self.assertEqual([e["id"] for e in sent], [down, "up"], depth)
+            self.assertEqual(sent[0]["name"],
+                             value if depth < report.MAX_DEPTH else report.TOO_DEEP, depth)
+            self.assertFalse(os.path.exists(self.spool), depth)
+
+    def test_a_trickled_reply_is_given_up_on_and_the_event_kept(self):
+        refusal = b'{"error": "This token may only report as x"}'
+
+        def answer(server, status, slow, stop):
+            conn = server.accept()[0]
+            with conn, contextlib.suppress(OSError):
+                conn.recv(65536)
+                head = b"HTTP/1.1 %s\r\nContent-Length: %d\r\n" % (status, len(refusal) + 200)
+                if slow == "headers":
+                    conn.sendall(head)
+                    data = b"X-Slow: " + b"y" * 200
+                else:
+                    conn.sendall(head + b"\r\n")
+                    data = refusal + b" " * 200
+                for byte in data:
+                    if stop.wait(0.05):
+                        break
+                    conn.sendall(bytes([byte]))
+
+        cases = ((b"200 OK", "headers"), (b"200 OK", "body"), (b"403 Forbidden", "headers"),
+                 (b"403 Forbidden", "body"), (b"302 Found", "headers"))
+        for n, (status, slow) in enumerate(cases):
+            stop = threading.Event()
+            server = socket.create_server(("127.0.0.1", 0))
+            self.addCleanup(server.close)
+            self.addCleanup(stop.set)
+            threading.Thread(target=answer, args=(server, status, slow, stop), daemon=True).start()
+            url = "http://127.0.0.1:%d" % server.getsockname()[1]
+            began = time.monotonic()
+            with mock.patch.object(report, "SEND_DEADLINE", 0.3):
+                report.deliver(self.event("e%d" % n), url, self.claude, self.spool)
+            self.assertLess(time.monotonic() - began, 1.5, (status, slow))
+            stop.set()
+            self.assertEqual(self.waiting()[-1], "e%d" % n, (status, slow))
+
     def test_a_deeply_nested_hook_input_is_still_reported(self):
         real, deliver = report.deliver, mock.Mock()
         deliver.side_effect = lambda event, url, token: real(event, self.DOWN, self.claude,

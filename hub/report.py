@@ -9,7 +9,8 @@ From any other tool or script:
 
   python3 hub/report.py --agent muse --session plan-42 --kind message --detail "..."
 
-It never fails or stalls the agent: two second timeout, always exit 0. If the hub
+It never fails or stalls the agent: two second timeout per network wait, five
+seconds for a whole send, always exit 0. If the hub
 is down, events are kept in ~/.agent-bridge/spool.jsonl and sent next time, but
 only by a sender using the same token (or also none) as when they were kept.
 """
@@ -23,6 +24,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -36,6 +38,7 @@ BATCH = 100
 MAX_DEPTH = 20      # events are flat; far deeper ones overflow json part way through a send
 TOO_DEEP = "(nested too deep)"
 REPLY_MAX = 65536   # a hub reply is tiny; never read more of one than this
+SEND_DEADLINE = 5.0  # seconds for a whole send and its reply
 LOCK_WAIT = 1.0     # seconds; the lock is only held to change the spool, never while sending
 HOOKS = {"UserPromptSubmit": "prompt", "PostToolUse": "tool", "PostToolUseFailure": "error",
          "Stop": "done", "SubagentStop": "done", "SessionStart": "started", "SessionEnd": "ended",
@@ -82,6 +85,31 @@ def send(events, url, token):
         _read(reply)
 
 
+def _send_in_time(events, url, token):
+    """send(), but TimeoutError after SEND_DEADLINE in all: the socket timeout is per read, so
+    a reply sent a byte at a time never trips it. A refusal's reason is read here too, as
+    error.refusal, so the deadline covers it. A thread left behind dies with the process."""
+    failed = []
+
+    def run():
+        try:
+            try:
+                send(events, url, token)
+            except urllib.error.HTTPError as error:
+                error.refusal = _name_refusal(error)
+                raise
+        except BaseException as error:
+            failed.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(SEND_DEADLINE)
+    if thread.is_alive():
+        raise TimeoutError("the hub took too long")     # an OSError: the event is kept
+    if failed:
+        raise failed.pop()      # not left in the list: that would be a reference cycle
+
+
 def _clean(event):
     """A copy with every lone surrogate made U+FFFD. JSON can spell one, UTF-8 cannot."""
     return json.loads(re.sub("[\ud800-\udfff]", "\ufffd", json.dumps(event, ensure_ascii=False)))
@@ -112,7 +140,9 @@ def _parse(line):
 
 
 def deliver(event, url, token, spool=SPOOL):
-    event = _clean({key: TOO_DEEP if _too_deep(value) else value for key, value in event.items()})
+    # [value]: the event is a level itself, and a kept line must pass _parse
+    event = _clean({key: TOO_DEEP if _too_deep([value]) else value
+                    for key, value in event.items()})
     try:
         fd = _open_private(spool, os.O_RDONLY)[0]
         with os.fdopen(fd, encoding="utf-8", errors="surrogateescape") as handle:
@@ -139,9 +169,9 @@ def deliver(event, url, token, spool=SPOOL):
             taken.add(line)
     events.append(event)
     try:
-        send(events, url, token)
+        _send_in_time(events, url, token)
     except urllib.error.HTTPError as error:
-        refusal = _name_refusal(error)
+        refusal = error.refusal
         if refusal:     # sending it again cannot help, so say why and do not keep it
             print("report refused: %s (--agent takes your user name, or a worker token's agent)"
                   % refusal, file=sys.stderr)
