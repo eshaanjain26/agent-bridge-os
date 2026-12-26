@@ -17,6 +17,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .queue import _dumps
+
 RATE_LIMITED = 75
 ROOT = str(Path(__file__).resolve().parent.parent)
 
@@ -138,7 +140,8 @@ def _execute(queue, job, config, stop, beat_s, lease_s):
             _kill_group(proc)   # also reaps helpers the agent left behind
 
         latest = _read_json(ckpt)
-        advanced = latest is not None and latest != job["checkpoint"]
+        # compared as it will be stored, or a lone surrogate would look like progress every run
+        advanced = latest is not None and json.loads(_dumps(latest)) != job["checkpoint"]
         if latest is not None:
             queue.heartbeat(job_id, token, lease_s, checkpoint=latest)
         if timed_out:

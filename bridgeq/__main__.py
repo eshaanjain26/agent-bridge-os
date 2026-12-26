@@ -15,6 +15,15 @@ def load_config(path):
     return json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
 
 
+def is_text(value):
+    """False for an argument holding bytes that are not UTF-8: no stored id can match it."""
+    try:
+        value.encode()
+    except UnicodeError:
+        return False
+    return True
+
+
 def expand(entries, config):
     """Apply "chunk" and "context_pack" shorthands from a batch file."""
     specs = []
@@ -56,6 +65,11 @@ def main(argv=None):
     d = sub.add_parser("dashboard")
     d.add_argument("--port", type=int, default=8770)
     args = p.parse_args(argv)
+    given = args.id if args.cmd in ("show", "requeue") else \
+        args.target if args.cmd == "ingress" and args.action == "ack" else None
+    if given and not is_text(given):
+        print("bridgeq: that id is not valid text", file=sys.stderr)
+        return 1
 
     config = load_config(args.config)
     if args.cmd == "ingress":     # before Queue(): flag off must not create a db

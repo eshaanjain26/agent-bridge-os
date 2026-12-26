@@ -50,6 +50,10 @@
 - The same for needs, ledger, vault and checkpoint requests. A board task holding one no
   longer stops the vault mirroring tasks. An approval action holding one is refused, as are
   ledger payload keys that differ only in one.
+- `bridgeq` stores a lone surrogate as `U+FFFD`. A worker's answer, checkpoint or spawn holding
+  one was lost and the job run again, or ended, with the whole text in the failure reason. A
+  submitted batch or Hermes task holding one in its text was never queued. `show`, `requeue`
+  and `ingress ack` refuse an id that is not valid text instead of crashing.
 
 ## Unreleased
 

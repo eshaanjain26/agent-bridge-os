@@ -12,7 +12,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from .queue import Queue
+from .queue import Queue, _dumps
 
 AGENT = "hermes"
 # Real agentbus Hermes records (read from bin/agentbus.py and the message files,
@@ -134,7 +134,7 @@ class Ingress:
             stored = json.loads(con.execute(
                 "SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()[0])
         # True = same id, different content. The new content is NOT queued.
-        record["payload_changed"] = stored != spec["payload"]
+        record["payload_changed"] = stored != json.loads(_dumps(spec["payload"]))
         record["created"] = created
         return record
 

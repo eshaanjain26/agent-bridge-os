@@ -6,6 +6,7 @@ worker that lost its lease cannot overwrite the newer attempt.
 """
 import hashlib
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -52,8 +53,14 @@ class Backpressure(Exception):
     """The queue is full; submit again later."""
 
 
+def _text(value):
+    """Text with every lone surrogate made U+FFFD: JSON can spell one, the database cannot
+    hold it. Anything that is not text is returned as it is."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", value) if isinstance(value, str) else value
+
+
 def _dumps(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return _text(json.dumps(value, ensure_ascii=False, sort_keys=True))
 
 
 def outcome_unknown(job):
@@ -170,7 +177,7 @@ class Queue:
             " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, batch_id, parent["id"] if parent else None,
              parent["depth"] + 1 if parent else 0, agent, spec.get("lane"),
-             spec.get("title") or "", _dumps(payload), context, status,
+             _text(spec.get("title") or ""), _dumps(payload), _text(context), status,
              int(spec.get("priority", 0)), int(spec.get("max_attempts", 3)),
              timeout_s, int(retry_safe), int(bool(spec.get("allow_spawn"))),
              _dumps(after), cache_key, idem, result, cached, now, finished))
@@ -248,7 +255,7 @@ class Queue:
                             (_dumps(checkpoint), job_id))
             if progress is not None:
                 con.execute("UPDATE jobs SET progress=? WHERE id=?",
-                            (str(progress)[:500], job_id))
+                            (_text(str(progress)[:500]), job_id))
             return True
 
     def _owned(self, con, job_id, token):
@@ -374,7 +381,7 @@ class Queue:
             con.execute(
                 "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
                 "attempts=attempts-1,continuations=continuations+? WHERE id=?",
-                (until, reason, 1 if cooldown_s else 0, job_id))
+                (until, _text(reason), 1 if cooldown_s else 0, job_id))
             if cooldown_s:
                 con.execute("INSERT OR REPLACE INTO cooldown VALUES(?,?)",
                             (job["agent"], until))
@@ -391,11 +398,11 @@ class Queue:
         con.execute(
             "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
             "attempts=attempts-?,continuations=continuations+? WHERE id=?",
-            (self.clock() + wait, reason, int(resumed), int(resumed and not free), job["id"]))
+            (self.clock() + wait, _text(reason), int(resumed), int(resumed and not free), job["id"]))
 
     def _kill(self, con, job_id, reason):
         con.execute("UPDATE jobs SET status='dead',reason=?,finished_at=?,lease_token=NULL"
-                    " WHERE id=?", (reason[:2000], self.clock(), job_id))
+                    " WHERE id=?", (_text(reason[:2000]), self.clock(), job_id))
         self._finished(con, job_id)
 
     def _finished(self, con, job_id):
@@ -476,7 +483,7 @@ class Queue:
             con.execute(
                 "UPDATE jobs SET status='queued',lease_token=NULL,not_before=?,reason=?,"
                 "attempts=attempts-1,payload=? WHERE id=?",
-                (self.clock() + delay, reason[:2000], _dumps(payload), job_id))
+                (self.clock() + delay, _text(reason[:2000]), _dumps(payload), job_id))
             return True
 
     def reassign(self, job_id, token, agent, payload, reason):
@@ -493,7 +500,7 @@ class Queue:
             con.execute(
                 "UPDATE jobs SET status='queued',agent=?,payload=?,reason=?,lease_token=NULL,"
                 "attempts=0,not_before=0,cache_key=NULL WHERE id=?",
-                (agent, _dumps(payload), reason[:2000], job_id))
+                (agent, _dumps(payload), _text(reason[:2000]), job_id))
             return True
 
     def set_priority(self, job_id, priority):
