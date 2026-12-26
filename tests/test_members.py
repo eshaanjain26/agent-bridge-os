@@ -108,7 +108,7 @@ class MemberTest(unittest.TestCase):
         users.add("bot", "worker", "scout")
         self.assertIn("claude", self.server.store.config()["agents"])
         self.assertIn("demo", self.server.hub.config.agents())
-        for name in ("claude", "Claude", "demo", "scout"):
+        for name in ("claude", "demo", "scout"):
             key = "member " + name
             self.tokens[key] = users.add(name, "member")
             status, reply = self.call(key, "/api/hub/trace",

@@ -78,6 +78,20 @@ class LookAlikeNameTest(unittest.TestCase):
                                       {"agent": name, "session": "s", "detail": "d"})
             self.assertEqual(status, 200, (name, reply))
 
+    def test_a_member_named_like_an_agent_in_another_case_reports_as_itself(self):
+        self.add("box", "worker", "scout")
+        for name in ("Claude", "CLAUDE", "Demo", "Scout"):     # board, board, hub, worker token
+            self.add(name, "member")
+            status, reply = self.call(name, "/api/hub/trace",
+                                      {"agent": name, "session": "s", "detail": "d"})
+            self.assertEqual(status, 200, (name, reply))
+            # still not allowed to report as the agent itself
+            status, reply = self.call(name, "/api/hub/trace",
+                                      {"agent": name.lower(), "session": "s", "detail": "d"})
+            self.assertEqual(status, 403, (name, reply))
+        self.assertEqual([e["agent"] for e in self.server.hub.trace.events()],
+                         ["Claude", "CLAUDE", "Demo", "Scout"])
+
     def test_a_worker_may_be_bound_to_a_look_alike_of_an_agent(self):
         for number, agent in enumerate(("Claude", "cl\u0430ude")):
             name = self.add("box-%d" % number, "worker", agent)

@@ -203,8 +203,9 @@ of another role who was given it before this rule still shares the data: remove 
 A member reporting from outside the hub can only report under their own user name:
 `python3 hub/report.py --agent <user name>`. Any other name is refused with 403, and the
 helper says so and drops the event instead of holding it for later. A member whose user name
-is also an agent's name (on the board, in the hub or on a worker token, in any letter case)
-cannot report at all. Rename that user.
+is exactly an agent's name (on the board, in the hub or on a worker token) cannot report at
+all. Rename that user. A name differing in case, such as `Claude` beside the agent `claude`,
+is a different name and reports as itself.
 
 ## Limits, credit and long queues
 

@@ -282,11 +282,12 @@ class Handler(BaseHTTPRequestHandler):
             self._only_as(task["agent"])
 
     def _is_agent_name(self, name):
-        """Whether any agent goes by this name: on the board, in the hub or on a worker token."""
+        """Whether any agent goes by exactly this name: on the board, in the hub or on a worker
+        token. A name differing in case is a look-alike, which is its own name."""
         users = self.server.users
         names = set(self.server.store.config()["agents"]) | set(self.server.hub.config.agents())
         names |= {users.agent_of(user) for user, role in users.list().items() if role == "worker"}
-        return name.casefold() in {agent.casefold() for agent in names}
+        return name in names
 
     def _viewer(self):
         """The name hub data is limited to, or None for people who see everything."""
