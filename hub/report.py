@@ -150,10 +150,14 @@ def deliver(event, url, token, spool=SPOOL):
     # [value]: the event is a level itself, and a kept line must pass _parse
     event = _clean({key: TOO_DEEP if _too_deep([value]) else value
                     for key, value in event.items()})
+    # the hub stores an id once, but stores an event with none again every time it is sent
+    if not event.get("id"):
+        event["id"] = uuid.uuid4().hex
     try:
-        fd = _open_private(spool, os.O_RDONLY)[0]
-        with os.fdopen(fd, encoding="utf-8", errors="surrogateescape") as handle:
-            waiting = handle.read().splitlines()
+        waiting = _waiting(spool)
+        if any(_lacks_id(line, token) for line in waiting):
+            _give_ids(spool, token)
+            waiting = _waiting(spool)
     except FileNotFoundError:
         waiting = []
     except OSError as error:
@@ -161,6 +165,7 @@ def deliver(event, url, token, spool=SPOOL):
         print("report: waiting events in %s were not read (%s)"
               % (spool, error.strerror or error), file=sys.stderr)
     events, taken, unmarked, unusable = [], set(), set(), set()
+    held = 0
     size = len(json.dumps(event))       # the new event always goes
     for line in waiting:
         try:
@@ -176,12 +181,18 @@ def deliver(event, url, token, spool=SPOOL):
             if not (old.get("agent") and old.get("session")):
                 unusable.add(line)  # the hub would refuse the whole batch, new event and all
                 continue
+            if not old.get("id"):       # no id could be written, so it waits
+                held += 1
+                continue
             old = _clean(old)
             length = len(json.dumps(old))       # as send() will encode it
             if size + length <= BATCH_BYTES:    # else it waits for a later send
                 events.append(old)
                 taken.add(line)
                 size += length
+    if held:
+        print("report: %d waiting event(s) with no id not sent, as one could not be written into "
+              "%s; left there" % (held, spool), file=sys.stderr)
     events.append(event)
     try:
         _send_in_time(events, url, token)
@@ -216,6 +227,48 @@ def deliver(event, url, token, spool=SPOOL):
             except OSError as error:    # sent again later; the hub stores each id once
                 print("report: %s was not rewritten (%s); it is as it was"
                       % (spool, error.strerror or error), file=sys.stderr)
+
+
+def _waiting(spool):
+    fd = _open_private(spool, os.O_RDONLY)[0]
+    with os.fdopen(fd, encoding="utf-8", errors="surrogateescape") as handle:
+        return handle.read().splitlines()
+
+
+def _lacks_id(line, token):
+    """Whether a spool line is an event kept under this token that has no id."""
+    try:
+        old = _parse(line)
+        mark = old.pop("binding", None)
+        return not old.get("id") and mark == binding(old, token)
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+def _give_ids(spool, token):
+    """Write an id into each waiting event of ours that has none, before it is sent, so that
+    sending it again stores it once. Every other line stays as it was."""
+    try:
+        with _locked(spool) as locked:
+            if not locked:
+                return
+            fd, seen = _open_private(spool, os.O_RDONLY)
+            with os.fdopen(fd, encoding="utf-8", errors="surrogateescape",
+                           newline="") as handle:       # and \r is not turned into \n
+                lines = handle.read().split("\n")
+            if lines[-1] == "":
+                lines.pop()
+            for index, line in enumerate(lines):
+                if _lacks_id(line, token):
+                    old = dict(_parse(line), id=uuid.uuid4().hex)
+                    del old["binding"]
+                    lines[index] = json.dumps(dict(old, binding=binding(old, token)))
+            _replace(spool, lines, seen)
+    except FileNotFoundError:
+        pass            # another sender already emptied it
+    except OSError as error:
+        print("report: %s was not rewritten (%s); it is as it was"
+              % (spool, error.strerror or error), file=sys.stderr)
 
 
 def _clear_sent(spool, taken, unmarked):
@@ -255,7 +308,8 @@ def _replace(spool, lines, seen):
         os.unlink(temp)     # left by a sender that was killed; the lock makes it ours
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        # surrogateescape: a line that was not UTF-8 goes back byte for byte
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as handle:
             os.fchmod(handle.fileno(), 0o600)       # whatever the umask is
             handle.write("\n".join(lines) + "\n")
             handle.flush()
