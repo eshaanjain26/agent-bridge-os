@@ -410,6 +410,46 @@ class SpoolBindingTest(BindingBase):
         self.send_nothing()
         self.assertEqual(self.contents(), theirs)
 
+    def test_a_lone_surrogate_in_the_id_or_mark_does_not_lose_the_next_event(self):
+        lines = [json.dumps(dict(self.event(ident), binding=mark)) for ident, mark in (
+            ("\ud800", "x"), ("\udfff", "\ud800"), ("plain", "\udc80"))]
+        with open(self.spool, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+        before = self.contents()
+
+        report.deliver(self.event("down"), self.DOWN, self.claude, self.spool)
+        self.assertTrue(self.contents().startswith(before))
+        self.assertEqual(self.waiting()[-1], "down")
+
+        sent = []
+        with mock.patch.object(report, "send", lambda events, *_: sent.extend(events)):
+            report.deliver(self.event("up"), self.base, self.claude, self.spool)
+        self.assertEqual([e["id"] for e in sent], ["down", "up"])
+        self.assertEqual(self.contents(), before)       # never sent, left byte for byte
+
+    def test_lone_surrogates_in_other_fields_are_replaced_before_sending(self):
+        def dirty(ident):
+            return dict(self.event(ident), detail="a\ud800b \U0001f600",
+                        extra={"k\udc80": ["\udfff"]})
+
+        report.keep(dirty("old"), self.spool, self.claude)
+        report.deliver(dirty("down"), self.DOWN, self.claude, self.spool)
+        sent = []
+        with mock.patch.object(report, "send", lambda events, *_: sent.extend(events)):
+            report.deliver(dirty("up"), self.base, self.claude, self.spool)
+        self.assertEqual([e["id"] for e in sent], ["old", "down", "up"])
+        for event in sent:
+            self.assertEqual(event["detail"], "a\ufffdb \U0001f600")
+            self.assertEqual(event["extra"], {"k\ufffd": ["\ufffd"]})
+        self.assertFalse(os.path.exists(self.spool))
+
+    def test_the_hub_records_events_that_held_a_lone_surrogate(self):
+        report.keep(dict(self.event("old"), detail="old \ud800"), self.spool, self.claude)
+        report.deliver(dict(self.event("new"), detail="new \udcff"), self.base,
+                       self.claude, self.spool)
+        self.assertEqual(self.recorded(), ["new \ufffd", "old \ufffd"])
+        self.assertFalse(os.path.exists(self.spool))
+
     def two_waiting(self):
         """One event the next claude sender takes and one it must leave; returns the bytes."""
         report.keep(self.event("theirs"), self.spool, self.codex)

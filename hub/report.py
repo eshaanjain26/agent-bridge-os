@@ -19,6 +19,7 @@ import fcntl
 import hmac
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -57,7 +58,13 @@ def send(events, url, token):
         reply.read()
 
 
+def _clean(event):
+    """A copy with every lone surrogate made U+FFFD. JSON can spell one, UTF-8 cannot."""
+    return json.loads(re.sub("[\ud800-\udfff]", "\ufffd", json.dumps(event, ensure_ascii=False)))
+
+
 def deliver(event, url, token, spool=SPOOL):
+    event = _clean(event)
     try:
         fd = _open_private(spool, os.O_RDONLY)[0]
         with os.fdopen(fd, encoding="utf-8", errors="surrogateescape") as handle:
@@ -81,7 +88,7 @@ def deliver(event, url, token, spool=SPOOL):
         if not isinstance(mark, str):
             unmarked.add(line)      # nobody knows whose it was, so nobody may send it
         elif not (other or mark != binding(old, token) or len(events) >= BATCH - 1):
-            events.append(old)
+            events.append(_clean(old))
             taken.add(line)
     events.append(event)
     try:
@@ -216,7 +223,9 @@ def binding(event, token):
     """A mark showing which token a waiting event was kept under. It is keyed by the
     token and differs per event; the token itself is never written."""
     return hmac.new(token.encode("utf-8", "surrogateescape"),
-                    ("abos-spool:%s" % event.get("id")).encode(), "sha256").hexdigest()[:32]
+                    # surrogatepass: a hand-made line may hold any id, and must not stop us
+                    ("abos-spool:%s" % event.get("id")).encode("utf-8", "surrogatepass"),
+                    "sha256").hexdigest()[:32]
 
 
 def keep(event, spool, token):
