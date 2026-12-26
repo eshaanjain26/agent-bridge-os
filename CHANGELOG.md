@@ -47,6 +47,9 @@
 - A lone surrogate no longer makes chat, task, run, worker or requeue requests answer 500.
   A worker's finished answer holding one was recorded as done while the task stayed leased,
   to be run again or ended. Stored text and agent settings now hold `U+FFFD` instead.
+- The same for needs, ledger, vault and checkpoint requests. A board task holding one no
+  longer stops the vault mirroring tasks. An approval action holding one is refused, as are
+  ledger payload keys that differ only in one.
 
 ## Unreleased
 

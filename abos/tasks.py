@@ -9,6 +9,7 @@ import time
 import uuid
 
 from . import validate
+from .vault import storable
 
 ACTIVE = ("queued", "leased")
 
@@ -80,12 +81,12 @@ class Tasks:
             raise TaskError("idempotency_key must be text of 1 to 120 characters.")
         if not isinstance(retry_safe, bool):
             raise TaskError("retry_safe must be true or false.")
-        title = str(title or "").strip()[:200]
+        title = storable(str(title or "")).strip()[:200]
         if not title:
             raise TaskError("Title is required.")
         if not validate.is_agent(agent):
             raise TaskError("Unknown agent.")
-        brief = str(brief or "").strip()[:4000]
+        brief = storable(str(brief or "")).strip()[:4000]
         sent = None
         if key is not None:
             # hashes of what was sent, so a later config change is not a different request
@@ -184,7 +185,7 @@ class Tasks:
             tasks = self.store.tasks()
             task = self._held(tasks, task_id, lease_id)
             task["usage"] = normalise_usage(usage)
-            task["model"] = str(model or "")[:80]
+            task["model"] = storable(str(model or ""))[:80]
             task["status"] = "done"
             task["finished"] = time.time()
             _event(task, "completed", task["agent"], "usage: " + task["usage"]["source"])
@@ -198,7 +199,7 @@ class Tasks:
             self.sweep()
             tasks = self.store.tasks()
             task = self._held(tasks, task_id, lease_id)
-            _event(task, "error", task["agent"], str(error)[:300])
+            _event(task, "error", task["agent"], storable(str(error))[:300])
             self._requeue(task, time.time())
             self.store.save_tasks(tasks)
             return task
@@ -235,12 +236,12 @@ class Tasks:
             check_editable(task)
             changed = []
             if title is not None:
-                title = str(title).strip()[:200]
+                title = storable(str(title)).strip()[:200]
                 if not title:
                     raise TaskError("Title is required.")
                 task["title"], changed = title, changed + ["title"]
             if brief is not None:
-                task["brief"], changed = str(brief).strip()[:4000], changed + ["brief"]
+                task["brief"], changed = storable(str(brief)).strip()[:4000], changed + ["brief"]
             if agent is not None:
                 if not validate.is_agent(agent):
                     raise TaskError("Unknown agent.")
@@ -264,7 +265,7 @@ class Tasks:
             self.sweep()
             tasks = self.store.tasks()
             task = self._open(tasks, task_id)
-            note = str(note or "").strip()[:600]
+            note = storable(str(note or "")).strip()[:600]
             if not note:
                 raise TaskError("Update text is required.")
             task["updates"] = (task.get("updates", []) + [{"ts": time.time(), "text": note}])[-20:]

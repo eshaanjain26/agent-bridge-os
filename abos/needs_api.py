@@ -16,6 +16,7 @@ from hub.engine import meta
 from . import tasks as task_rules
 from .ledger import MARKERS, RESERVED, Conflict, LedgerError
 from .needs import NeedsError
+from .vault import storable
 
 SCAN = 500              # more dead jobs than this and the snapshot is incomplete
 COOLDOWN_WORTH_ASKING = 60
@@ -289,6 +290,8 @@ class Inbox:
     def post(self, path, body, actor, agent=None):
         """Returns (status, reply). `agent` is set for workers only."""
         who = actor or "local"
+        # ids and text alike; an action is left as sent, and needs.py refuses a surrogate in it
+        body = {k: storable(v) for k, v in body.items()}
         if path == "/api/ledger":
             kind = body.get("type")
             if isinstance(kind, str) and kind.startswith(RESERVED):

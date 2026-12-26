@@ -11,6 +11,7 @@ to the ledger in the same transaction.
 import uuid
 
 from .ledger import Conflict, LedgerError, canonical, digest, scrub
+from .vault import storable
 
 POLICY_VERSION = "approval-v1"
 KINDS = ("question", "approval", "quota_block", "dead_letter", "unknown_outcome")
@@ -162,6 +163,9 @@ class Needs:
             text = canonical(action)
             if len(text) > MAX_ACTION:
                 raise NeedsError("action is too large.")
+            # not rewritten: authorize must match the action exactly as it was asked
+            if storable(text) != text:
+                raise NeedsError("action holds a lone surrogate. Send plain text.")
             # the approver must see exactly what is hashed, so secrets cannot be hidden in it
             if scrub(action, clean) != action:
                 raise NeedsError("action appears to contain a secret. Refer to it by name.")

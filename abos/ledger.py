@@ -17,7 +17,7 @@ import time
 import uuid
 from contextlib import contextmanager
 
-from .vault import redact
+from .vault import redact, storable
 
 MAX_PAYLOAD = 16 * 1024
 MARKERS = ("tombstone", "superseded")
@@ -71,10 +71,13 @@ def scrub(value, clean, depth=0):
         return clean(value)
     if isinstance(value, dict):
         out = {}
+        if len({storable(str(k)) for k in value}) < len(value):
+            raise LedgerError("Two keys differ only by a lone surrogate.")
         for key, item in value.items():
             key = str(key)
             # "token": "abc" is only recognisable as a secret with its name beside it
-            if isinstance(item, str) and clean("%s=%s" % (key, item)) != "%s=%s" % (key, item):
+            pair = storable("%s=%s" % (key, item))      # a surrogate is not a secret
+            if isinstance(item, str) and clean(pair) != pair:
                 item = "[redacted]"
             out[clean(key)] = scrub(item, clean, depth + 1)
         return out

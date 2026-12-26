@@ -16,6 +16,8 @@ import re
 import tempfile
 import time
 
+from hub.trace import storable
+
 from . import validate
 
 TYPES = ("task", "agent", "decision", "artifact", "lesson", "checkpoint")
@@ -60,7 +62,8 @@ class VaultError(ValueError):
 
 
 def redact(text, known=()):
-    text = str(text)
+    # everything stored passes here, and neither a file nor the database takes a lone surrogate
+    text = storable(str(text))
     for value in known:
         if value and len(value) >= 8:
             text = text.replace(value, "[redacted]")

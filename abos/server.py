@@ -69,7 +69,7 @@ def update_agent(store, agent_id, body):
                 raise ApiError(400, "enabled must be true or false.")
             cfg["enabled"] = body["enabled"]
         if "model" in body:
-            cfg["model"] = str(body["model"])[:validate.MAX_MODEL]
+            cfg["model"] = hub_api.storable(str(body["model"]))[:validate.MAX_MODEL]
         if "fallbacks" in body:
             problem = validate.chain_problem(body["fallbacks"], agent_id)
             if problem:

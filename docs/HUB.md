@@ -111,7 +111,9 @@ A lone surrogate (half of a `\ud800`-style pair) is stored as `U+FFFD`, by the h
 `report.py`. Ids that differ only in one are therefore one `id` to the hub. If hand-made
 waiting lines collide this way, they are all moved to `spool.jsonl.edited`, including the
 one the hub stored.
-Chats, tasks, runs, agent replies and agent settings are stored the same way.
+Chats, tasks, runs, agent replies and agent settings are stored the same way, as are
+board tasks, commands, vault notes, needs-you text and ledger events. An approval action is
+not rewritten: one holding a lone surrogate is refused.
 With a token, a waiting event is sent only by a report under the same `--agent` name, so
 one kept under a mistyped name stays in `spool.jsonl` without a message. A worker token is
 never accepted under that name; to recover the event, correct its `agent` in the file and
