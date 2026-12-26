@@ -1,5 +1,7 @@
 """Nothing can be asked, approved or used for a job that does not exist, and a
 worker reports activity only as its own agent."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -93,6 +95,27 @@ class TraceBindingTest(BindingBase):
         self.assertEqual(self.recorded(), ["claude", "claude"])
         with open(spool, encoding="utf-8") as handle:
             self.assertEqual([json.loads(line)["id"] for line in handle], ["c1"])
+
+    def test_report_helper_drops_an_event_refused_for_another_agents_name(self):
+        codex = self.bound("w2", "codex")
+        spool = os.path.join(self.tmp.name, "spool.jsonl")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            report.deliver(self.event("claude", id="a1"), self.base, codex, spool)
+        self.assertIn("report refused", said.getvalue())
+        self.assertFalse(os.path.exists(spool))
+        self.assertEqual(self.recorded(), [])
+
+    def test_a_refused_name_leaves_waiting_events_for_their_own_token(self):
+        codex = self.bound("w2", "codex")
+        spool = os.path.join(self.tmp.name, "spool.jsonl")
+        report.keep(self.event("claude", id="a1"), spool)
+        with contextlib.redirect_stderr(io.StringIO()):
+            report.deliver(self.event("claude", id="a2"), self.base, codex, spool)
+        with open(spool, encoding="utf-8") as handle:
+            self.assertEqual([json.loads(line)["id"] for line in handle], ["a1"])
+        report.deliver(self.event("claude", id="a3"), self.base, self.claude, spool)
+        self.assertEqual(self.recorded(), ["claude", "claude"])
+        self.assertFalse(os.path.exists(spool))
 
 
 if __name__ == "__main__":
