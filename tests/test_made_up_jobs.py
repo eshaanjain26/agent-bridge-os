@@ -450,6 +450,84 @@ class SpoolBindingTest(BindingBase):
         self.assertEqual(self.recorded(), ["new \ufffd", "old \ufffd"])
         self.assertFalse(os.path.exists(self.spool))
 
+    def deep_lines(self):
+        """Hand-made lines, marked for claude so that only their depth holds them back."""
+        def nested(depth):
+            return "[" * depth + "]" * depth
+
+        def line(ident, key, depth):
+            event = self.event(ident)
+            event["binding"] = report.binding(event, self.claude)
+            event[key] = "@"
+            return json.dumps(event).replace('"@"', nested(depth))
+
+        # the parser gives up on the deepest; the others parse and would fail later, or not
+        lines = [line("x%d-%s" % (depth, key), key, depth)
+                 for depth in (report.MAX_DEPTH, 500, 990, 100000)
+                 for key in ("extra", "id", "agent", "binding")]
+        return lines + [nested(100000), '{"a":' * 100000 + "1" + "}" * 100000]
+
+    def test_a_deeply_nested_line_is_never_sent_and_loses_no_event(self):
+        report.keep(self.event("a1"), self.spool, self.claude)
+        with open(self.spool, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(self.deep_lines()) + "\n")
+        before = self.contents()
+
+        report.deliver(self.event("down"), self.DOWN, self.claude, self.spool)
+        self.assertTrue(self.contents().startswith(before))     # appended, nothing rewritten
+        self.assertEqual(json.loads(self.contents()[len(before):])["id"], "down")
+
+        sent = []
+        real = report.send
+        with mock.patch.object(report, "send", lambda events, *a: (
+                sent.extend(events), real(events, *a))):
+            report.deliver(self.event("up"), self.base, self.claude, self.spool)
+        self.assertEqual([e["id"] for e in sent], ["a1", "down", "up"])
+        self.assertEqual(self.recorded(), ["a1", "down", "up"])
+        self.assertFalse(os.path.exists(self.spool))    # dropped like other unreadable lines
+        self.assertFalse(os.path.exists(self.spool + ".unbound"))
+
+    def test_deep_lines_beside_a_valid_one_leave_it_byte_for_byte(self):
+        report.keep(self.event("theirs"), self.spool, self.codex)
+        theirs = self.contents()
+        with open(self.spool, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(self.deep_lines()) + "\n")
+        self.assertEqual(self.send_nothing(), "")
+        self.assertEqual(self.contents(), theirs)
+
+    def test_a_deeply_nested_new_event_is_kept_and_delivered(self):
+        def deep(ident, depth):
+            value = []
+            for _ in range(depth):
+                value = [value]
+            return dict(self.event(ident), extra=value)
+
+        for depth in (500, 100000):
+            down, up = "down%d" % depth, "up%d" % depth
+            report.deliver(deep(down, depth), self.DOWN, self.claude, self.spool)
+            self.assertEqual(self.waiting(), [down])
+            sent = []
+            with mock.patch.object(report, "send", lambda events, *_: sent.extend(events)):
+                report.deliver(deep(up, depth), self.base, self.claude, self.spool)
+            self.assertEqual([(e["id"], e["extra"]) for e in sent],
+                             [(down, report.TOO_DEEP), (up, report.TOO_DEEP)])
+
+    def test_a_deeply_nested_hook_input_is_still_reported(self):
+        real, deliver = report.deliver, mock.Mock()
+        deliver.side_effect = lambda event, url, token: real(event, self.DOWN, self.claude,
+                                                             self.spool)
+        for depth in (10, 500, 990, 100000):
+            for key in ("tool_input", "session_id", "tool_name"):
+                text = '{"hook_event_name": "PostToolUse", "%s": %s}' % (
+                    key, "[" * depth + "]" * depth)
+                with mock.patch.object(report, "deliver", deliver), \
+                        mock.patch.object(sys, "stdin", io.StringIO(text)), \
+                        contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertEqual(report.main(["--agent", "claude"]), 0)
+                self.assertEqual(said.getvalue(), "", (depth, key))
+                self.assertEqual(len(self.waiting()), 1, (depth, key))
+                os.unlink(self.spool)
+
     def two_waiting(self):
         """One event the next claude sender takes and one it must leave; returns the bytes."""
         report.keep(self.event("theirs"), self.spool, self.codex)

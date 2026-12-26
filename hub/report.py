@@ -32,6 +32,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SPOOL = os.path.expanduser("~/.agent-bridge/spool.jsonl")
 MAX_SPOOL = 5_000_000
 BATCH = 100
+MAX_DEPTH = 20      # events are flat; far deeper ones overflow json part way through a send
+TOO_DEEP = "(nested too deep)"
 LOCK_WAIT = 1.0     # seconds; the lock is only held to change the spool, never while sending
 HOOKS = {"UserPromptSubmit": "prompt", "PostToolUse": "tool", "PostToolUseFailure": "error",
          "Stop": "done", "SubagentStop": "done", "SessionStart": "started", "SessionEnd": "ended",
@@ -42,7 +44,10 @@ def from_hook(data, agent):
     name = data.get("hook_event_name") or ""
     detail = data.get("tool_input") or data.get("prompt") or data.get("message") or ""
     if not isinstance(detail, str):
-        detail = json.dumps(detail)
+        try:
+            detail = json.dumps(detail)
+        except RecursionError:
+            detail = TOO_DEEP
     return {"agent": agent, "session": data.get("session_id") or "unknown",
             "kind": HOOKS.get(name, "note"), "name": data.get("tool_name") or name,
             "detail": detail}
@@ -63,8 +68,32 @@ def _clean(event):
     return json.loads(re.sub("[\ud800-\udfff]", "\ufffd", json.dumps(event, ensure_ascii=False)))
 
 
+def _too_deep(value):
+    """Whether lists and objects nest more than MAX_DEPTH deep. Does not recurse."""
+    level = [value]
+    for _ in range(MAX_DEPTH + 1):
+        level = [item for item in level if isinstance(item, (dict, list, tuple))]
+        if not level:
+            return False
+        level = [child for item in level
+                 for child in (item.values() if isinstance(item, dict) else item)]
+    return True
+
+
+def _parse(line):
+    """A spool line's value; ValueError if it is not UTF-8, not JSON or nested too deep."""
+    line.encode()   # fails on bytes that were not UTF-8; never send such a line
+    try:
+        value = json.loads(line)
+    except RecursionError:
+        raise ValueError(TOO_DEEP) from None
+    if _too_deep(value):
+        raise ValueError(TOO_DEEP)
+    return value
+
+
 def deliver(event, url, token, spool=SPOOL):
-    event = _clean(event)
+    event = _clean({key: TOO_DEEP if _too_deep(value) else value for key, value in event.items()})
     try:
         fd = _open_private(spool, os.O_RDONLY)[0]
         with os.fdopen(fd, encoding="utf-8", errors="surrogateescape") as handle:
@@ -78,8 +107,7 @@ def deliver(event, url, token, spool=SPOOL):
     events, taken, unmarked = [], set(), set()
     for line in waiting:
         try:
-            line.encode()   # fails on bytes that were not UTF-8; never send such a line
-            old = json.loads(line)
+            old = _parse(line)
             mark = old.pop("binding", None)
             # a worker token speaks for one agent, and the hub refuses a mixed batch
             other = bool(token) and old.get("agent") != event["agent"]
@@ -176,8 +204,7 @@ def _replace(spool, lines, seen):
 
 def _is_event(line):
     try:
-        line.encode()
-        return isinstance(json.loads(line), dict)
+        return isinstance(_parse(line), dict)
     except ValueError:
         return False
 
@@ -290,7 +317,12 @@ def main(argv=None):
             event = {"agent": args.agent, "session": args.session or "manual", "kind": args.kind,
                      "name": args.name, "detail": args.detail}
         else:
-            event = from_hook(json.load(sys.stdin), args.agent)
+            try:
+                data = json.load(sys.stdin)
+            except RecursionError:      # still report that something happened
+                data = {"session_id": args.session,
+                        "message": "hook input was nested too deep to read"}
+            event = from_hook(data, args.agent)
         from abos.vault import redact      # before anything leaves this process or hits disk
         event["detail"] = redact(event["detail"])[:4000]
         event.update(id=uuid.uuid4().hex, at=time.time())
