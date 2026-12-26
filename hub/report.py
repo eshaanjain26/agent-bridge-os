@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SPOOL = os.path.expanduser("~/.agent-bridge/spool.jsonl")
 MAX_SPOOL = 5_000_000
 BATCH = 100
+BATCH_BYTES = 256_000     # of encoded events in one send; the hub refuses a body over 1 MiB
 MAX_DEPTH = 20      # events are flat; far deeper ones overflow json part way through a send
 TOO_DEEP = "(nested too deep)"
 REPLY_MAX = 65536   # a hub reply is tiny; never read more of one than this
@@ -154,6 +155,7 @@ def deliver(event, url, token, spool=SPOOL):
         print("report: waiting events in %s were not read (%s)"
               % (spool, error.strerror or error), file=sys.stderr)
     events, taken, unmarked = [], set(), set()
+    size = len(json.dumps(event))       # the new event always goes
     for line in waiting:
         try:
             old = _parse(line)
@@ -165,8 +167,12 @@ def deliver(event, url, token, spool=SPOOL):
         if not isinstance(mark, str):
             unmarked.add(line)      # nobody knows whose it was, so nobody may send it
         elif not (other or mark != binding(old, token) or len(events) >= BATCH - 1):
-            events.append(_clean(old))
-            taken.add(line)
+            old = _clean(old)
+            length = len(json.dumps(old))       # as send() will encode it
+            if size + length <= BATCH_BYTES:    # else it waits for a later send
+                events.append(old)
+                taken.add(line)
+                size += length
     events.append(event)
     try:
         _send_in_time(events, url, token)

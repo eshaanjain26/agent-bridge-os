@@ -352,6 +352,25 @@ class ServerTest(unittest.TestCase):
         self.assertEqual([(r["kind"], r["name"]) for r in rows], [("tool", "Edit")] * 2)
         self.assertEqual(self.call("/api/hub/sessions")[1][0]["agent"], "claude")
 
+    def test_a_large_backlog_is_sent_in_parts_the_hub_will_take(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "claude", "session": "big", "kind": "note", "name": "old",
+                 "detail": "\u4e2d" * 4000}     # 24 kB each once encoded
+        for i in range(60):                     # together more than the hub takes in one body
+            report.keep(dict(event, id="old%d" % i), spool, "")
+
+        def stored():
+            return [r["name"] for r in self.call("/api/hub/activity?session=big")[1]]
+
+        for sends in range(1, 11):
+            report.deliver(dict(event, id="new%d" % sends, name="new", detail=""), self.base,
+                           "", spool)
+            self.assertEqual(stored().count("new"), sends)   # never waits for the backlog
+            if not os.path.exists(spool):
+                break
+        self.assertFalse(os.path.exists(spool))
+        self.assertEqual(stored().count("old"), 60)
+
     def test_report_script_never_fails_its_caller(self):
         env = dict(os.environ, HOME=self.dir, ABOS_URL="http://127.0.0.1:9")
         for data in ("not json", '{"hook_event_name": "Stop", "session_id": "s"}'):
