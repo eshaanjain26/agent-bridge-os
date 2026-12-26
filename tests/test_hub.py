@@ -403,6 +403,14 @@ class ServerTest(unittest.TestCase):
                 report.deliver(event, self.base, "", spool)
             self.assertEqual(os.path.exists(spool), kept, code)
 
+    def test_a_new_event_the_hub_refuses_is_not_dropped_silently(self):
+        spool = os.path.join(self.dir, "spool.jsonl")
+        event = {"agent": "", "session": "s", "kind": "note", "id": "e"}
+        with mock.patch.object(sys, "stderr", new_callable=io.StringIO) as said:
+            report.deliver(event, self.base, "", spool)
+        self.assertIn("NOT kept: the hub refused it (HTTP 400)", said.getvalue())
+        self.assertFalse(os.path.exists(spool))
+
     def test_report_script_never_fails_its_caller(self):
         env = dict(os.environ, HOME=self.dir, ABOS_URL="http://127.0.0.1:9")
         for data in ("not json", '{"hook_event_name": "Stop", "session_id": "s"}'):

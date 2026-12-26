@@ -191,8 +191,10 @@ def deliver(event, url, token, spool=SPOOL):
             print("report refused: %s (--agent takes your user name, or a worker token's agent)"
                   % refusal, file=sys.stderr)
             return
-        if error.code in (400, 413):
-            return      # the hub will never accept these; do not keep them
+        if error.code in (400, 413):      # the hub will never accept these; do not keep them
+            print("report: this event was NOT kept: the hub refused it (HTTP %d)" % error.code,
+                  file=sys.stderr)
+            return
         # anything else (a wrong --url, a busy or slow server) may pass later
         keep(event, spool, token)
     except (OSError, ValueError, http.client.HTTPException):   # the last: a broken reply
