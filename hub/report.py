@@ -433,7 +433,14 @@ def _append(lines, path):
 
 
 def _set_aside(lines, path):
-    if not _append(lines, path):
+    """Append the lines that `path` does not hold yet. If the spool could not be rewritten
+    after an earlier set-aside, the same lines come round again."""
+    try:
+        there = set(_lines(_open_private(path, os.O_RDONLY)[0]))
+    except FileNotFoundError:
+        there = set()
+    lines = [line for line in lines if line not in there]
+    if lines and not _append(lines, path):
         raise OSError("it is full")
 
 

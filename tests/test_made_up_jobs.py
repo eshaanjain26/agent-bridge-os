@@ -485,6 +485,26 @@ class SpoolBindingTest(BindingBase):
         with open(aside, "rb") as handle:
             self.assertEqual(handle.read(), bad)
 
+    def test_a_failed_spool_rewrite_does_not_set_the_same_lines_aside_twice(self):
+        theirs = dict(self.event("theirs"), binding=report.binding(self.event("theirs"), self.codex))
+        unmarked = json.dumps(self.event("old")).encode()
+        with open(self.spool, "wb") as handle:
+            handle.write(b"\n".join([b"\xff\xfe", b"{bad", b"{bad", unmarked,
+                                     json.dumps(theirs).encode()]) + b"\n")
+        with mock.patch.object(report, "_replace", side_effect=OSError("no space")):
+            for ident in ("up1", "up2", "up3"):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.sent_by(ident, self.claude)
+        with open(self.spool, "ab") as handle:
+            handle.write(b"{new\n")      # one more arrives before the rewrite works
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.sent_by("up4", self.claude)
+        with open(self.spool + ".unreadable", "rb") as handle:
+            self.assertEqual(handle.read(), b"\xff\xfe\n{bad\n{bad\n{new\n")
+        with open(self.spool + ".unbound", "rb") as handle:
+            self.assertEqual(handle.read(), unmarked + b"\n")
+        self.assertEqual(self.contents(), json.dumps(theirs).encode() + b"\n")
+
     def test_unreadable_lines_that_cannot_be_set_aside_stay_in_the_spool(self):
         bad = self.unreadable_lines()
         os.mkfifo(self.spool + ".unreadable")
