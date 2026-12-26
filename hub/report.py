@@ -60,7 +60,7 @@ def send(events, url, token):
 def deliver(event, url, token, spool=SPOOL):
     try:
         fd = _open_private(spool, os.O_RDONLY)[0]
-        with os.fdopen(fd, encoding="utf-8") as handle:
+        with os.fdopen(fd, encoding="utf-8", errors="surrogateescape") as handle:
             waiting = handle.read().splitlines()
     except FileNotFoundError:
         waiting = []
@@ -71,6 +71,7 @@ def deliver(event, url, token, spool=SPOOL):
     events, taken, unmarked = [], set(), set()
     for line in waiting:
         try:
+            line.encode()   # fails on bytes that were not UTF-8; never send such a line
             old = json.loads(line)
             mark = old.pop("binding", None)
             # a worker token speaks for one agent, and the hub refuses a mixed batch
@@ -116,7 +117,7 @@ def _clear_sent(spool, taken, unmarked):
     """Call with the lock held. Read the spool again, so that events added while we were
     sending are kept, then drop what was sent and set aside what has no sender mark."""
     fd, seen = _open_private(spool, os.O_RDONLY)
-    with os.fdopen(fd, encoding="utf-8") as handle:
+    with os.fdopen(fd, encoding="utf-8", errors="surrogateescape") as handle:
         current = handle.read().splitlines()
     rest, aside = [], []
     for line in current:
@@ -168,6 +169,7 @@ def _replace(spool, lines, seen):
 
 def _is_event(line):
     try:
+        line.encode()
         return isinstance(json.loads(line), dict)
     except ValueError:
         return False

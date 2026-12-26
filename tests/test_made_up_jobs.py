@@ -371,6 +371,45 @@ class SpoolBindingTest(BindingBase):
         self.assertEqual(mode(), 0o600)
         self.assertEqual(self.waiting(), ["theirs"])
 
+    def test_bytes_that_are_not_utf8_do_not_lose_the_next_event(self):
+        def marked(ident):
+            event = self.event(ident)
+            event["binding"] = report.binding(event, self.claude)
+            return json.dumps(event).encode()
+
+        before = b"\n".join([
+            marked("a1"),
+            b"\xff\xfe",
+            marked("in").replace(b'"note"', b'"no\xffte"'),
+            json.dumps(self.event("nomark")).encode().replace(b'"note"', b'"\x80"'),
+            marked("a2"),
+            marked("torn")[:20] + b"\xc3",      # half a character, no newline
+        ])
+        with open(self.spool, "wb") as handle:
+            handle.write(before)
+
+        # hub down: the new event is appended and what was there is untouched
+        report.deliver(self.event("down"), self.DOWN, self.claude, self.spool)
+        kept = self.contents()
+        self.assertTrue(kept.startswith(before + b"\n"))
+        self.assertEqual(json.loads(kept[len(before):])["id"], "down")
+
+        sent = []
+        with mock.patch.object(report, "send", lambda events, *_: sent.extend(events)):
+            report.deliver(self.event("up"), self.base, self.claude, self.spool)
+        self.assertEqual([e["id"] for e in sent], ["a1", "a2", "down", "up"])
+        self.assertFalse(os.path.exists(self.spool))
+        self.assertFalse(os.path.exists(self.spool + ".unbound"))
+
+    def test_a_rewrite_beside_bad_bytes_keeps_valid_lines_byte_for_byte(self):
+        report.keep(self.event("theirs"), self.spool, self.codex)
+        theirs = self.contents()
+        with open(self.spool, "ab") as handle:
+            handle.write(b"\xff\n")
+        report.keep(self.event("mine"), self.spool, self.claude)
+        self.send_nothing()
+        self.assertEqual(self.contents(), theirs)
+
     def two_waiting(self):
         """One event the next claude sender takes and one it must leave; returns the bytes."""
         report.keep(self.event("theirs"), self.spool, self.codex)
