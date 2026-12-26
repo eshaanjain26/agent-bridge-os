@@ -177,6 +177,8 @@ def deliver(event, url, token, spool=SPOOL):
             continue
         if not isinstance(mark, str):
             unmarked.add(line)      # nobody knows whose it was, so nobody may send it
+        elif mark == binding(old, token) and not old.get("agent"):
+            unusable.add(line)      # ours, and no --agent can ever match or send it
         elif not (other or mark != binding(old, token) or len(events) >= BATCH - 1):
             if not (old.get("agent") and old.get("session")):
                 unusable.add(line)  # the hub would refuse the whole batch, new event and all

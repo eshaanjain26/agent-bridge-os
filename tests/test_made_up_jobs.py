@@ -486,7 +486,7 @@ class SpoolBindingTest(BindingBase):
             self.assertEqual(handle.read(), bad)
 
     def no_agent_or_session(self):
-        """A marked line lacking each, as a hand repair can leave one; return them."""
+        """A marked line lacking a session and one an agent, as a hand repair can leave them."""
         lines = []
         for ident, key, value in (("a", "session", None), ("b", "agent", "")):
             event = dict(self.event(ident), binding=report.binding(self.event(ident), self.claude))
@@ -496,17 +496,17 @@ class SpoolBindingTest(BindingBase):
             lines.append(json.dumps(event).encode() + b"\n")
         with open(self.spool, "wb") as handle:
             handle.write(b"".join(lines))
-        # a worker token takes an empty agent for another's, so the owner's mark is used too
+        # and one kept with no token, which only a sender with none may move
         owned = dict(self.event("c"), session="", binding=report.binding(self.event("c"), ""))
         return lines, json.dumps(owned).encode() + b"\n"
 
     def test_a_line_with_no_agent_or_session_is_set_aside_not_deleted(self):
-        (no_session, _), owned = self.no_agent_or_session()
+        lines, owned = self.no_agent_or_session()
         with contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual([e["id"] for e in self.sent_by("up1", self.claude)], ["up1"])
-        self.assertIn("set aside 1 unreadable", said.getvalue())
+        self.assertIn("set aside 2 unreadable", said.getvalue())
         with open(self.spool + ".unreadable", "rb") as handle:
-            self.assertEqual(handle.read(), no_session)
+            self.assertEqual(handle.read(), b"".join(lines))
         with open(self.spool, "ab") as handle:
             handle.write(owned)
         with contextlib.redirect_stderr(io.StringIO()):
@@ -519,8 +519,28 @@ class SpoolBindingTest(BindingBase):
         os.mkfifo(self.spool + ".unreadable")
         with contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual([e["id"] for e in self.sent_by("up", self.claude)], ["up"])
-        self.assertIn("could not set aside 1 unreadable", said.getvalue())
+        self.assertIn("could not set aside 2 unreadable", said.getvalue())
         self.assertEqual(self.contents(), b"".join(lines))
+
+    def test_a_worker_sets_aside_its_own_line_with_an_empty_or_missing_agent(self):
+        for agent in ("", None):
+            event = dict(self.event("mine"), binding=report.binding(self.event("mine"), self.claude))
+            event["agent"] = agent
+            if agent is None:
+                del event["agent"]
+            # the same fault under another token's mark is not ours to move
+            theirs = dict(event, id="theirs",
+                          binding=report.binding(self.event("theirs"), self.codex))
+            mine, theirs = (json.dumps(e).encode() + b"\n" for e in (event, theirs))
+            with open(self.spool, "wb") as handle:
+                handle.write(mine + theirs)
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual([e["id"] for e in self.sent_by("up", self.claude)], ["up"])
+            self.assertIn("set aside 1 unreadable", said.getvalue())
+            self.assertEqual(self.contents(), theirs)
+            with open(self.spool + ".unreadable", "rb") as handle:
+                self.assertEqual(handle.read(), mine)
+            os.unlink(self.spool + ".unreadable")
 
     def test_a_failed_spool_rewrite_does_not_set_the_same_lines_aside_twice(self):
         theirs = dict(self.event("theirs"), binding=report.binding(self.event("theirs"), self.codex))
