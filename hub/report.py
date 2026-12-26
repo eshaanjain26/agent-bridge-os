@@ -249,11 +249,14 @@ def _open_private(path, flags):
 
 def _append(lines, path):
     """Append unless the file is already over the cap; say whether the lines went in."""
-    fd, info = _open_private(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    fd, info = _open_private(path, os.O_RDWR | os.O_CREAT | os.O_APPEND)
     with os.fdopen(fd, "a", encoding="utf-8") as handle:
         if info.st_size > MAX_SPOOL:
             return False
-        handle.write("\n".join(lines) + "\n")
+        # a sender killed part way through a write leaves half a line; end it, or what we
+        # add would be read as part of it and lost
+        torn = info.st_size and os.pread(fd, 1, info.st_size - 1) != b"\n"
+        handle.write(("\n" if torn else "") + "\n".join(lines) + "\n")
     return True
 
 

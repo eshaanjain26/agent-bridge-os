@@ -478,6 +478,59 @@ class SpoolBindingTest(BindingBase):
             check()
             self.assertFalse(os.path.exists(self.spool + ".tmp"))
 
+    def tear(self):
+        """A whole waiting event, then half of one, as a killed append leaves it."""
+        report.keep(self.event("a1"), self.spool, self.claude)
+        whole = self.contents()
+        with open(self.spool, "ab") as handle:
+            handle.write(whole[:len(whole) // 2])
+        return self.contents()
+
+    def test_an_event_kept_after_a_half_line_is_on_its_own_line_and_delivered(self):
+        torn = self.tear()
+        report.deliver(self.event("a2"), self.DOWN, self.claude, self.spool)
+        self.assertTrue(self.contents().startswith(torn + b"\n"))
+        lines = self.contents()[len(torn) + 1:].splitlines()
+        self.assertEqual([json.loads(line)["id"] for line in lines], ["a2"])
+        report.deliver(self.event("a3"), self.base, self.claude, self.spool)
+        self.assertEqual(self.recorded(), ["a1", "a2", "a3"])
+        self.assertFalse(os.path.exists(self.spool))        # the half line is dropped
+
+    def test_appending_to_an_empty_or_whole_spool_adds_only_the_line(self):
+        def line(ident):
+            event = self.event(ident)
+            mark = report.binding(event, self.claude)
+            return (json.dumps(dict(event, binding=mark)) + "\n").encode()
+
+        open(self.spool, "w").close()
+        report.keep(self.event("a1"), self.spool, self.claude)
+        self.assertEqual(self.contents(), line("a1"))
+        report.keep(self.event("a2"), self.spool, self.claude)
+        self.assertEqual(self.contents(), line("a1") + line("a2"))
+
+    def test_a_half_line_in_the_set_aside_file_does_not_swallow_the_next(self):
+        aside = self.spool + ".unbound"
+        with open(aside, "w", encoding="utf-8") as handle:
+            handle.write('{"id": "ha')
+        self.assertIn("set aside 1", self.unmarked_then_delivered())
+        with open(aside, encoding="utf-8") as handle:
+            first, second = handle.read().splitlines()
+        self.assertEqual(first, '{"id": "ha')
+        self.assertEqual(json.loads(second)["id"], "old")
+
+    def test_nothing_is_appended_to_a_pipe_as_the_spool(self):
+        os.mkfifo(self.spool)
+        reader = None
+        for has_reader in (False, True):
+            if has_reader:
+                reader = os.open(self.spool, os.O_RDONLY | os.O_NONBLOCK)
+                self.addCleanup(os.close, reader)
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                report.keep(self.event("e"), self.spool, self.claude)
+            self.assertIn("NOT kept", said.getvalue())
+        with contextlib.suppress(BlockingIOError):
+            self.assertEqual(os.read(reader, 100), b"")
+
 
 if __name__ == "__main__":
     unittest.main()
