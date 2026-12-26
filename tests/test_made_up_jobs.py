@@ -458,6 +458,41 @@ class SpoolBindingTest(BindingBase):
         self.assertEqual([e["id"] for e in sent], ["a1", "a2", "down", "up"])
         self.assertFalse(os.path.exists(self.spool))
         self.assertFalse(os.path.exists(self.spool + ".unbound"))
+        lines = before.split(b"\n")
+        with open(self.spool + ".unreadable", "rb") as handle:
+            self.assertEqual(handle.read(), b"".join(lines[i] + b"\n" for i in (1, 2, 3, 5)))
+
+    def unreadable_lines(self):
+        """Fill the spool with a good line among ones that cannot be read; return those."""
+        good = dict(self.event("good"), binding=report.binding(self.event("good"), self.claude))
+        bad = [b"\xff\xfe", b'{"id": "torn', b"[1, 2]", b'"text"', b'{"id":\x0c"ff"}',
+               json.dumps(self.event("cr")).encode() + b"\r{}\r"]
+        with open(self.spool, "wb") as handle:
+            handle.write(b"\n".join(bad[:3] + [json.dumps(good).encode(), b"", b"\r"] + bad[3:])
+                         + b"\n")
+        return b"".join(line + b"\n" for line in bad)
+
+    def test_unreadable_lines_are_set_aside_once_and_counted(self):
+        bad = self.unreadable_lines()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            sent = self.sent_by("up1", self.claude)
+        self.assertEqual([e["id"] for e in sent], ["good", "up1"])
+        self.assertIn("set aside 6 unreadable", said.getvalue())
+        self.assertFalse(os.path.exists(self.spool))
+        aside = self.spool + ".unreadable"
+        self.assertEqual(os.stat(aside).st_mode & 0o777, 0o600)
+        self.assertEqual([e["id"] for e in self.sent_by("up2", self.claude)], ["up2"])
+        with open(aside, "rb") as handle:
+            self.assertEqual(handle.read(), bad)
+
+    def test_unreadable_lines_that_cannot_be_set_aside_stay_in_the_spool(self):
+        bad = self.unreadable_lines()
+        os.mkfifo(self.spool + ".unreadable")
+        for ident, ids in (("up1", ["good", "up1"]), ("up2", ["up2"])):
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual([e["id"] for e in self.sent_by(ident, self.claude)], ids)
+            self.assertIn("could not set aside 6 unreadable", said.getvalue())
+            self.assertEqual(self.contents(), bad)
 
     def test_a_rewrite_beside_bad_bytes_keeps_valid_lines_byte_for_byte(self):
         report.keep(self.event("theirs"), self.spool, self.codex)
@@ -542,15 +577,17 @@ class SpoolBindingTest(BindingBase):
             report.deliver(self.event("up"), self.base, self.claude, self.spool)
         self.assertEqual([e["id"] for e in sent], ["a1", "down", "up"])
         self.assertEqual(self.recorded(), ["a1", "down", "up"])
-        self.assertFalse(os.path.exists(self.spool))    # dropped like other unreadable lines
+        self.assertFalse(os.path.exists(self.spool))
         self.assertFalse(os.path.exists(self.spool + ".unbound"))
+        with open(self.spool + ".unreadable", "rb") as handle:      # like other unreadable lines
+            self.assertEqual(len(handle.read().split(b"\n")), len(self.deep_lines()) + 1)
 
     def test_deep_lines_beside_a_valid_one_leave_it_byte_for_byte(self):
         report.keep(self.event("theirs"), self.spool, self.codex)
         theirs = self.contents()
         with open(self.spool, "a", encoding="utf-8") as handle:
             handle.write("\n".join(self.deep_lines()) + "\n")
-        self.assertEqual(self.send_nothing(), "")
+        self.assertIn("set aside %d unreadable" % len(self.deep_lines()), self.send_nothing())
         self.assertEqual(self.contents(), theirs)
 
     def test_a_deeply_nested_new_event_is_kept_and_delivered(self):

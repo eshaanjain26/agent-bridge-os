@@ -277,25 +277,32 @@ def _give_ids(spool, token):
 
 def _clear_sent(spool, taken, unmarked):
     """Call with the lock held. Read the spool again, so that events added while we were
-    sending are kept, then drop what was sent and set aside what has no sender mark."""
+    sending are kept, then drop what was sent and set aside what has no sender mark or
+    cannot be read. Only blank lines are discarded."""
     fd, seen = _open_private(spool, os.O_RDONLY)
-    rest, aside = [], []
+    rest, aside, unreadable = [], [], []
     for line in _lines(fd):
         if line in unmarked:
             aside.append(line)
-        elif line not in taken and _is_event(line):
+        elif line in taken:
+            continue
+        elif _is_event(line):
             rest.append(line)
-    if aside:
+        elif line.strip():
+            unreadable.append(line)
+    for lines, path, what in (
+            (aside, spool + ".unbound", "waiting event(s) with no sender mark"),
+            (unreadable, spool + ".unreadable", "unreadable waiting line(s)")):
+        if not lines:
+            continue
         try:
-            _set_aside(aside, spool + ".unbound")
+            _set_aside(lines, path)
         except OSError as error:
-            rest = aside + rest         # not lost, still never sent, tried again next time
-            print("report: could not set aside %d waiting event(s) with no sender mark in "
-                  "%s.unbound (%s); left in %s"
-                  % (len(aside), spool, error.strerror or error, spool), file=sys.stderr)
+            rest = lines + rest         # not lost, still never sent, tried again next time
+            print("report: could not set aside %d %s in %s (%s); left in %s"
+                  % (len(lines), what, path, error.strerror or error, spool), file=sys.stderr)
         else:
-            print("report: set aside %d waiting event(s) with no sender mark in %s.unbound"
-                  % (len(aside), spool), file=sys.stderr)
+            print("report: set aside %d %s in %s" % (len(lines), what, path), file=sys.stderr)
     if rest:
         _replace(spool, rest, seen)
     else:
@@ -414,7 +421,8 @@ def _open_private(path, flags):
 def _append(lines, path):
     """Append unless the file is already over the cap; say whether the lines went in."""
     fd, info = _open_private(path, os.O_RDWR | os.O_CREAT | os.O_APPEND)
-    with os.fdopen(fd, "a", encoding="utf-8") as handle:
+    # surrogateescape: a set-aside line that was not UTF-8 is written byte for byte
+    with os.fdopen(fd, "a", encoding="utf-8", errors="surrogateescape") as handle:
         if info.st_size > MAX_SPOOL:
             return False
         # a sender killed part way through a write leaves half a line; end it, or what we

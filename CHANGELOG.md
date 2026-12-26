@@ -29,6 +29,8 @@
 - Ledger events and transcripts for a job that does not exist are refused.
 - `report.py` sends a waiting event only under the token it was kept with. Events already
   waiting at upgrade have no mark and are set aside in `spool.jsonl.unbound`, not sent.
+- `report.py` no longer silently removes spool lines it cannot read; after a successful
+  send they are set aside in `spool.jsonl.unreadable` and counted on stderr.
 
 ## Unreleased
 
