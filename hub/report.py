@@ -232,7 +232,7 @@ def deliver(event, url, token, spool=SPOOL):
             # sent, but not stored: the hub had the id already, with other content
             changed = _changed(reply)
             refused = {line for line in taken - set(older)
-                       if str(_parse(line).get("id"))[:100] in changed}
+                       if str(_clean(_parse(line)).get("id"))[:100] in changed}  # as sent
             try:
                 with _locked(spool) as locked:
                     if locked:

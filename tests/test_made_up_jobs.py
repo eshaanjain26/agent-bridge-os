@@ -620,6 +620,36 @@ class SpoolBindingTest(BindingBase):
         self.assertEqual(self.recorded(), ["new \ufffd", "old \ufffd"])
         self.assertFalse(os.path.exists(self.spool))
 
+    def test_the_hub_takes_a_lone_surrogate_from_any_client(self):
+        # a reporter that does not replace them would keep such an event, and resend it, forever
+        event = dict(self.event("a\ud800"), name="n\udfff", detail="d\udc80", kind="k\ud800")
+        body = {"events": [self.event("first"), dict(event, session="s\ud800"),
+                           self.event("last")]}
+        for _ in range(2):      # sent again, it is the same event
+            self.assertEqual(self.call("/api/hub/trace", body, self.claude),
+                             (200, {"accepted": 3}))
+        rows = self.hub.trace.events()
+        self.assertEqual([r["ext_id"] for r in rows], ["first", "a\ufffd", "last"])
+        self.assertEqual([rows[1][k] for k in ("session", "kind", "name", "detail")],
+                         ["s\ufffd", "k\ufffd", "n\ufffd", "d\ufffd"])
+        other = dict(event, detail="other")     # the id is echoed as its sender wrote it
+        self.assertEqual(self.call("/api/hub/trace", other, self.claude),
+                         (200, {"accepted": 1, "changed": ["a\ud800"]}))
+        status, reply = self.call("/api/hub/trace", self.event("o", agent="x\ud800"))
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(self.hub.trace.events()[-1]["agent"], "x\ufffd")
+
+    def test_ids_that_differ_only_in_a_lone_surrogate_lose_no_line(self):
+        with open(self.spool, "w", encoding="utf-8") as handle:
+            for ident, detail in (("\ud800", "one"), ("\udfff", "two")):
+                event = dict(self.event(ident), detail=detail)
+                event["binding"] = report.binding(event, self.claude)
+                handle.write(json.dumps(event) + "\n")
+        report.deliver(self.event("new"), self.base, self.claude, self.spool)
+        self.assertEqual(self.recorded(), ["new", "one"])
+        with open(self.spool + ".edited", encoding="utf-8") as handle:
+            self.assertIn('"two"', handle.read())
+
     def deep_lines(self):
         """Hand-made lines, marked for claude so that only their depth holds them back."""
         def nested(depth):

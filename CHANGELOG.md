@@ -41,6 +41,9 @@
   dropped. `/api/hub/trace` names such ids in `changed`, only for the same owner.
 - `/api/hub/trace`: an event `id` is now each user's own. An event whose `id` another user
   already held was answered `accepted` and not stored; it is now stored.
+- `/api/hub/trace` no longer answers 500 to an event holding a lone surrogate (it could
+  store part of a batch, and a reporter would resend it forever); it is stored as `U+FFFD`.
+  `report.py` no longer drops a waiting line whose `id` collides with another that way.
 
 ## Unreleased
 

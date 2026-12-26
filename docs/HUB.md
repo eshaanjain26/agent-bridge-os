@@ -107,6 +107,10 @@ lost reply and the retry, a line you did not edit can be moved to `spool.jsonl.e
 too. The hub still has the first copy. A hub older than the reporter does not answer
 this, so there a line changed outside its send leaves `spool.jsonl` without a message.
 Of two waiting copies of one `id`, the later one in the file is sent.
+A lone surrogate (half of a `\ud800`-style pair) is stored as `U+FFFD`, by the hub and by
+`report.py`. Ids that differ only in one are therefore one `id` to the hub. If hand-made
+waiting lines collide this way, they are all moved to `spool.jsonl.edited`, including the
+one the hub stored.
 With a token, a waiting event is sent only by a report under the same `--agent` name, so
 one kept under a mistyped name stays in `spool.jsonl` without a message. A worker token is
 never accepted under that name; to recover the event, correct its `agent` in the file and

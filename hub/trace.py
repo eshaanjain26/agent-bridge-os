@@ -4,6 +4,7 @@ Lives in the same SQLite file as the queue, so one file holds the whole history.
 """
 import hashlib
 import json
+import re
 import sqlite3
 import statistics
 import time
@@ -54,6 +55,12 @@ def _own_key(ext_id, owner, source):
     return "%s\x1f%s" % (ext_id, hashlib.sha512(whose).hexdigest())
 
 
+def _storable(value):
+    """Text with every lone surrogate made U+FFFD: JSON can spell one, the database cannot hold
+    it. Anything that is not text is returned as it is."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", value) if isinstance(value, str) else value
+
+
 class Trace:
     def __init__(self, path, clean=str, clock=time.time):
         self.path, self.clean, self.clock = str(path), clean, clock
@@ -89,6 +96,8 @@ class Trace:
         passed here is not stored. An id is each owner's own: one that someone else holds is
         stored all the same, and answered like a new one."""
         # secrets are removed before anything is written
+        agent, session, kind, name, detail, ext_id = map(
+            _storable, (agent, session, kind, name, detail, ext_id))
         content = (str(agent)[:60], session, str(kind)[:40], self.clean(str(name or ""))[:120],
                    self.clean(str(detail or ""))[:MAX_DETAIL], input_tokens, output_tokens)
         own = _own_key(ext_id, owner, source)
