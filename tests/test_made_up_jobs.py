@@ -1077,6 +1077,35 @@ class SpoolBindingTest(BindingBase):
         self.append_copy(detail="forged", binding="0" * 32)
         self.assertEqual(self.sent_details(), ["kept", "next"])
 
+    def edit_during_send(self, **changes):
+        """Send, and change the first waiting line once the hub has the batch."""
+        real = report._send_in_time
+
+        def sent_then_edited(*args):
+            real(*args)
+            with open(self.spool, encoding="utf-8") as handle:
+                line = json.dumps(dict(json.loads(handle.readline()), **changes))
+            with open(self.spool, "w", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+
+        with mock.patch.object(report, "_send_in_time", sent_then_edited), \
+                contextlib.redirect_stderr(io.StringIO()):
+            report.deliver(self.event("up"), self.base, self.claude, self.spool)
+
+    def test_a_line_changed_after_it_was_sent_is_set_aside(self):
+        report.keep(dict(self.event("old"), detail="typo"), self.spool, self.claude)
+        self.edit_during_send(detail="corrected")
+        self.assertEqual(self.sent_details(), ["next", "typo", "up"])   # first copy
+        with open(self.spool + ".edited", encoding="utf-8") as handle:
+            self.assertEqual(json.loads(handle.read())["detail"], "corrected")
+        self.assertFalse(os.path.exists(self.spool))
+
+    def test_a_changed_line_that_cannot_be_set_aside_stays(self):
+        os.mkdir(self.spool + ".edited")
+        report.keep(dict(self.event("old"), detail="typo"), self.spool, self.claude)
+        self.edit_during_send(detail="corrected")
+        self.assertIn(b"corrected", self.contents())
+
     def tear(self):
         """A whole waiting event, then half of one, as a killed append leaves it."""
         report.keep(self.event("a1"), self.spool, self.claude)

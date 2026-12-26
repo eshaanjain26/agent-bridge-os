@@ -223,7 +223,7 @@ def deliver(event, url, token, spool=SPOOL):
             try:
                 with _locked(spool) as locked:
                     if locked:
-                        _clear_sent(spool, taken, unmarked, unusable)
+                        _clear_sent(spool, token, taken, unmarked, unusable)
                     else:      # they are sent again later; the hub stores each id once
                         print("report: %s is locked; sent events stay in it for now" % spool,
                               file=sys.stderr)
@@ -251,6 +251,16 @@ def _older_copies(waiting, agent, token):
         newest[ident] = line
         seen.append((line, ident))
     return {line: newest[ident] for line, ident in seen if line != newest[ident]}
+
+
+def _marked_id(line, token):
+    """The id of a line kept under this token, as text; None for any other line."""
+    try:
+        old = _parse(line)
+        mark = old.pop("binding", None)
+        return json.dumps(old["id"]) if mark == binding(old, token) and old.get("id") else None
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return None
 
 
 def _waiting(spool):
@@ -300,12 +310,14 @@ def _give_ids(spool, token):
               % (spool, error.strerror or error), file=sys.stderr)
 
 
-def _clear_sent(spool, taken, unmarked, unusable):
+def _clear_sent(spool, token, taken, unmarked, unusable):
     """Call with the lock held. Read the spool again, so that events added while we were
     sending are kept, then drop what was sent and set aside what has no sender mark, cannot
-    be read, or is `unusable` (no agent or session). Only blank lines are discarded."""
+    be read, or is `unusable` (no agent or session). A line changed after its id was sent is
+    set aside too: the hub keeps the first copy. Only blank lines are discarded."""
     fd, seen = _open_private(spool, os.O_RDONLY)
-    rest, aside, unreadable = [], [], []
+    rest, aside, unreadable, edited = [], [], [], []
+    sent = {_marked_id(line, token) for line in taken} - {None}
     lines = _lines(fd)
     had = set(lines)
     for line in lines:
@@ -313,19 +325,22 @@ def _clear_sent(spool, taken, unmarked, unusable):
             aside.append(line)
         elif line in taken:
             continue
+        elif _marked_id(line, token) in sent:
+            edited.append(line)
         elif line not in unusable and _is_event(line):
             rest.append(line)
         elif line.strip():
             unreadable.append(line)
     for lines, path, what in (
             (aside, spool + ".unbound", "waiting event(s) with no sender mark"),
-            (unreadable, spool + ".unreadable", "unreadable waiting line(s)")):
+            (unreadable, spool + ".unreadable", "unreadable waiting line(s)"),
+            (edited, spool + ".edited", "line(s) changed after being sent, so NOT stored,")):
         if not lines:
             continue
         try:
             _set_aside(lines, path)
         except OSError as error:
-            rest = lines + rest         # not lost, still never sent, tried again next time
+            rest = lines + rest         # not lost, tried again next time
             print("report: could not set aside %d %s in %s (%s); left in %s"
                   % (len(lines), what, path, error.strerror or error, spool), file=sys.stderr)
         else:

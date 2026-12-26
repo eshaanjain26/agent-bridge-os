@@ -92,8 +92,11 @@ A line that file already holds is not added to it again. To recover a line, fix 
 append it to `spool.jsonl` with its `id` and `binding` unchanged; it goes with the next
 successful report from the same token. One with no `binding` is moved to
 `spool.jsonl.unbound`; one whose `id` or `binding` no longer match stays in
-`spool.jsonl`, unsent and without a message. One whose `id` the hub already has is not
-stored again, even if you changed its text, and leaves `spool.jsonl` without a message.
+`spool.jsonl`, unsent and without a message. The hub keeps the first copy of an `id`, so
+a change to an event it already has is not stored. A line changed while its report was
+being sent is moved to `spool.jsonl.edited`, and the reporter says so. One changed at any
+other time may leave `spool.jsonl` without a message. To record the correction, report it
+as a new event with `report.py --kind` (it gets a new `id`; the first one stays).
 Of two waiting copies of one `id`, the later one in the file is sent.
 With a token, a waiting event is sent only by a report under the same `--agent` name, so
 one kept under a mistyped name stays in `spool.jsonl` without a message. A worker token is
@@ -106,7 +109,10 @@ last instant is put back. Two saves can still lose lines: an editor that replace
 it. If lines are missing after a save, get them back with the editor's undo or local history
 and add them with `>>`, leaving `id` and `binding` unchanged. It cannot help when you save a copy older than the file: events added since
 you opened it are gone. So edit while your agents are idle, or reload the file just before
-you save, and add a line with `>>` rather than in an editor.
+you save, and add a line with `>>` rather than in an editor. A `>>` that is held up
+between opening the file and writing can still lose its line while a report rewrites the
+file. If the event does not show in Activity after the next report, run the same `>>` again
+with the same line: the hub stores an `id` once.
 If either file is a link, is not a regular
 file or is over 5 MB, the lines meant for it stay in `spool.jsonl` instead. A full
 `spool.jsonl` keeps no new events. The reporter says so on stderr in both cases. If `spool.jsonl` itself is a link or not a regular file, it is not

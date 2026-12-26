@@ -36,7 +36,8 @@
   as a line appended or edited by hand during a send,
   and puts back a line written into it just as it was being swapped.
   A reporter that writes after the swap writes its line again, and of two waiting copies
-  of an event the later one is sent.
+  of an event the later one is sent. A waiting line changed while it was being sent is set
+  aside in `spool.jsonl.edited`, not dropped by the next report.
 
 ## Unreleased
 
