@@ -92,8 +92,57 @@ class BulkReviveRejectedTest(Base):
             self.assertEqual(queue.get(job_id), job)
         # Queued again, but it cannot start while the other job it needs is dead.
         self.assertIsNone(queue.claim("after-both", "test"))
-        # "requeued" leaves out the two that came back along with their dependency.
-        self.assertEqual(reply, {"requeued": 2, "blocked": 2})
+        # "requeued" counts the two that came back along with their dependency.
+        self.assertEqual(reply, {"requeued": 4, "blocked": 2})
+
+    def chain(self):
+        """A rejected job, one that needs it, and one that needs that one."""
+        root = self.submit("root")
+        child = self.submit("child", after=[root])
+        grandchild = self.submit("grandchild", after=[child])
+        self.reject("root", root)
+        return root, child, grandchild
+
+    def assert_revived(self, root, child, grandchild):
+        self.assertEqual(self.state(root), ("queued", None, 0, GOOD))
+        for job_id in (child, grandchild):
+            self.assertEqual(self.state(job_id), ("queued", None, 0, None))
+
+    def test_bulk_counts_a_whole_chain_once_each(self):
+        ids = self.chain()
+        self.assertEqual(self.bulk(), {"requeued": 3, "blocked": 0})
+        self.assert_revived(*ids)
+        self.assertEqual(self.bulk(), {"requeued": 0, "blocked": 0})
+
+    # The single-job retries reply with the job or the item, never with a count.
+
+    def test_queue_page_retry_revives_the_dependents(self):
+        root, child, grandchild = self.chain()
+        status, reply = self.call("/api/hub/jobs/%s/requeue" % root, {})
+        self.assertEqual((status, reply["id"], reply["status"]), (200, root, "queued"), reply)
+        self.assertNotIn("requeued", reply)
+        self.assert_revived(root, child, grandchild)
+
+    def test_needs_you_retry_revives_the_dependents(self):
+        root, child, grandchild = self.chain()
+        item = next(i for i in self.waiting() if i["job_id"] == root)
+        status, reply = self.call("/api/needs/%s/retry" % item["id"], {})
+        self.assertEqual((status, reply["state"]), (200, "answered"), reply)
+        self.assertNotIn("requeued", reply)
+        self.assert_revived(root, child, grandchild)
+
+    def test_needs_you_override_revives_the_dependents(self):
+        job_id = self.submit("u", retry_safe=False)
+        after = self.submit("after-u", after=[job_id])
+        self.reject("u", job_id)
+        item = next(i for i in self.waiting() if i["job_id"] == job_id)
+        status, reply = self.call("/api/needs/%s/override" % item["id"], {
+            "confirm": True, "reason": "checked, it did not run", "request_id": "req-1",
+            "job_hash": item["job_hash"]})
+        self.assertEqual((status, reply["state"]), (200, "answered"), reply)
+        self.assertNotIn("requeued", reply)
+        self.assertEqual(self.state(job_id), ("queued", None, 0, GOOD))
+        self.assertEqual(self.state(after), ("queued", None, 0, None))
 
     def test_bulk_retry_for_one_agent_leaves_the_others(self):
         mine, other = self.submit("mine"), self.submit("other")

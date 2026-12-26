@@ -620,7 +620,8 @@ class Queue:
 
         A job with an unknown outcome is refused unless `override` is the
         state_hash of the job as it is now. A cancelled one is always refused.
-        `request_id` is recorded in the same transaction, see settle_override."""
+        `request_id` is recorded in the same transaction, see settle_override.
+        Returns how many jobs were revived, or False if refused."""
         with self._tx() as con:
             if request_id and self._mark(con, request_id):
                 return False
@@ -645,19 +646,20 @@ class Queue:
             if request_id:
                 con.execute("INSERT INTO override_marks VALUES(?,?,1,?)",
                             (request_id, job_id, self.clock()))
-            stack = [job_id]
+            revived, stack = 1, [job_id]
             while stack:
                 reason = "dependency_failed: %s" % stack.pop()
                 for r in con.execute("SELECT id FROM jobs WHERE reason=?", (reason,)).fetchall():
-                    con.execute("UPDATE jobs SET status='queued',reason=NULL,finished_at=NULL"
-                                " WHERE id=? AND (retry_safe=1 OR started_at IS NULL)",
-                                (r["id"],))
+                    revived += con.execute(
+                        "UPDATE jobs SET status='queued',reason=NULL,finished_at=NULL"
+                        " WHERE id=? AND (retry_safe=1 OR started_at IS NULL)",
+                        (r["id"],)).rowcount
                     stack.append(r["id"])
             # A revived sub-job: its parent must wait for it again if it has not run yet.
             con.execute(
                 "UPDATE jobs SET status='waiting' WHERE status='queued' AND id="
                 "(SELECT parent_id FROM jobs WHERE id=?)", (job_id,))
-            return True
+            return revived
 
     def _public(self, row):
         job = dict(row)
