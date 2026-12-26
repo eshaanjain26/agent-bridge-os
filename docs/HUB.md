@@ -94,6 +94,10 @@ successful report from the same token. One with no `binding` is moved to
 `spool.jsonl.unbound`; one whose `id` or `binding` no longer match stays in
 `spool.jsonl`, unsent and without a message. One whose `id` the hub already has is not
 stored again, even if you changed its text, and leaves `spool.jsonl` without a message.
+With a token, a waiting event is sent only by a report under the same `--agent` name, so
+one kept under a mistyped name stays in `spool.jsonl` without a message. A worker token is
+never accepted under that name; to recover the event, correct its `agent` in the file and
+leave its `id` and `binding` unchanged.
 If either file is a link, is not a regular
 file or is over 5 MB, the lines meant for it stay in `spool.jsonl` instead. A full
 `spool.jsonl` keeps no new events. The reporter says so on stderr in both cases. If `spool.jsonl` itself is a link or not a regular file, it is not
