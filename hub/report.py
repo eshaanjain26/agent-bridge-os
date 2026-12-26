@@ -304,7 +304,8 @@ def _clear_sent(spool, taken, unmarked, unusable):
             print("report: set aside %d %s in %s" % (len(lines), what, path), file=sys.stderr)
     if rest:
         _replace(spool, rest, seen)
-    else:
+    elif seen.st_size:      # read empty, it may be part way through an editor's save
+        _check_unchanged(spool, seen)
         os.unlink(spool)
 
 
@@ -322,16 +323,22 @@ def _replace(spool, lines, seen):
             handle.write("\n".join(lines) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
-        now = os.lstat(spool)
-        # keep() appends without the lock if it must, so look for that too
-        if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino, now.st_size) != (
-                seen.st_dev, seen.st_ino, seen.st_size):
-            raise OSError("it changed while being rewritten")
+        _check_unchanged(spool, seen)
         os.replace(temp, spool)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temp)
         raise
+
+
+def _check_unchanged(spool, seen):
+    """OSError if the spool is not the file that was read: an editor takes no lock, and
+    keep() appends without it if it must. mtime catches an edit of the same size."""
+    now = os.lstat(spool)
+    if not stat.S_ISREG(now.st_mode) or (
+            now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) != (
+            seen.st_dev, seen.st_ino, seen.st_size, seen.st_mtime_ns):
+        raise OSError("it changed while being rewritten")
 
 
 def _is_event(line):

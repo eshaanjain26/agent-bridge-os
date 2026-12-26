@@ -937,6 +937,58 @@ class SpoolBindingTest(BindingBase):
             check()
             self.assertFalse(os.path.exists(self.spool + ".tmp"))
 
+    def after_reading(self, change):
+        """Run `change` just after the spool is read again to drop what was sent."""
+        real, reads = report._lines, []
+
+        def lines(fd):
+            got = real(fd)
+            reads.append(1)
+            if len(reads) == 2:
+                change()
+            return got
+        return mock.patch.object(report, "_lines", lines)
+
+    def test_a_line_added_after_the_last_read_is_not_unlinked(self):
+        report.keep(self.event("old"), self.spool, self.claude)
+
+        def append():       # by hand, or keep() when it cannot get the lock
+            with open(self.spool, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(self.event("late")) + "\n")
+
+        with self.after_reading(append):
+            self.assertIn("it changed while being rewritten", self.send_nothing())
+        self.assertEqual(self.waiting(), ["old", "late"])
+
+    def test_a_spool_read_while_an_editor_has_emptied_it_is_not_unlinked(self):
+        report.keep(self.event("old"), self.spool, self.claude)
+        real, reads = report._lines, []
+
+        def lines(fd):
+            reads.append(1)
+            if len(reads) == 2:
+                open(self.spool, "w").close()
+            return real(fd)
+
+        with mock.patch.object(report, "_lines", lines):
+            self.send_nothing()
+        self.assertTrue(os.path.exists(self.spool))
+
+    def test_an_edit_of_the_same_size_is_not_renamed_over(self):
+        self.two_waiting()
+        before = self.contents()
+        edited = before.replace(b'"theirs"', b'"THEIRS"')
+        self.assertNotEqual(edited, before)
+
+        def edit(_):
+            with open(self.spool, "r+b") as handle:
+                handle.write(edited)
+            os.utime(self.spool, ns=(0, 0))     # a new mtime on any filesystem
+
+        with mock.patch.object(os, "fsync", edit):
+            self.assertIn("it changed while being rewritten", self.send_nothing())
+        self.assertEqual(self.contents(), edited)
+
     def tear(self):
         """A whole waiting event, then half of one, as a killed append leaves it."""
         report.keep(self.event("a1"), self.spool, self.claude)

@@ -98,6 +98,11 @@ With a token, a waiting event is sent only by a report under the same `--agent` 
 one kept under a mistyped name stays in `spool.jsonl` without a message. A worker token is
 never accepted under that name; to recover the event, correct its `agent` in the file and
 leave its `id` and `binding` unchanged.
+An editor takes no lock. If the reporter sees that the file changed while it was working,
+it leaves the file as it is and says so on stderr; an edit at the very last instant can
+still be lost. It cannot help when you save a copy older than the file: events added since
+you opened it are gone. So edit while your agents are idle, or reload the file just before
+you save, and add a line with `>>` rather than in an editor.
 If either file is a link, is not a regular
 file or is over 5 MB, the lines meant for it stay in `spool.jsonl` instead. A full
 `spool.jsonl` keeps no new events. The reporter says so on stderr in both cases. If `spool.jsonl` itself is a link or not a regular file, it is not
