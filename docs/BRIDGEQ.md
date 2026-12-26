@@ -43,6 +43,25 @@ A JSON list. Only `agent` is required.
 | Cache | Opt-in with `cache: true`. Never for jobs with dependencies, spawning or `retry_safe: false`. |
 | Dead letter | `dead` jobs keep a reason. `requeue` revives them and their dependents. It refuses one that may already have acted (not retry safe and started), see `docs/NEEDS.md`. |
 
+## Rejected checkpoints: inspect before requeue
+
+A job dead with `checkpoint_rejected` saved a checkpoint that could not be stored (two keys
+differ only in a lone surrogate). The queue keeps the last good checkpoint, not the
+rejected one. Whatever the agent did after that last good checkpoint is not recorded, and
+a requeued job does it again.
+
+Before requeueing:
+
+1. Run `python3 -m bridgeq show <job-id>` and read `checkpoint`. Requeue clears `reason`.
+2. Check outside the queue (files, sent messages, posts) what the agent did after that step.
+3. Requeue only if doing it again is harmless, and fix what made the bad keys or it can
+   fail the same way.
+
+A retry-safe job is revived by `bridgeq requeue`, the Queue page's Retry, the inbox's Retry
+and also **Retry all failed**, which does not stop for this reason. Check the dead list
+before using it. A job that is not retry safe stays refused unless overridden
+(`docs/NEEDS.md`), and an override resumes from the same checkpoint.
+
 ## Side effects
 
 `retry_safe: false` means never run twice: any failure or lost worker goes to the

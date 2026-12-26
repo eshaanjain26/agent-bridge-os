@@ -196,40 +196,102 @@ class SurrogateTest(unittest.TestCase):
         again = ingress.submit(message)
         self.assertEqual((again["created"], again["payload_changed"]), (False, True))
 
+    PRIVATE = {"private\ud800": "secret", "private\udc00": "secret"}
+
+    def acting_agent(self, log):
+        """Agent code that acts once, saves a good checkpoint and waits until it is stored."""
+        return ("import json, os, sqlite3, time\n"
+                "with open(%r, 'a') as log: log.write('%%d\\n' %% os.getpid())\n"
+                "def save(value, path=os.environ['BRIDGEQ_CHECKPOINT']):\n"
+                "    with open(path + '.new', 'w') as out: json.dump(value, out)\n"
+                "    os.replace(path + '.new', path)\n"
+                "save({'step': 1})\n"
+                "con = sqlite3.connect(%r)\n"
+                "while not con.execute('SELECT checkpoint FROM jobs WHERE id=?',\n"
+                "                      (os.environ['BRIDGEQ_JOB_ID'],)).fetchone()[0]:\n"
+                "    time.sleep(0.01)\n") % (str(log), str(self.db))
+
+    def assert_stopped_for_good(self, job_id, config, log, retry_safe):
+        """Dead after one attempt, last good checkpoint kept, nothing runs again."""
+        self.assertIsNone(worker.run_one(self.q, "a", config, beat_s=0.05))
+        pids = log.read_text().split()
+        self.assertEqual(len(pids), 1, "acted again")
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pids[0]), 0)
+        job = self.q.get(job_id)
+        self.assertEqual((job["status"], job["attempts"], job["checkpoint"], job["result"]),
+                         ("dead", 1, {"step": 1}, None))
+        self.assertEqual(job["reason"],
+                         "checkpoint_rejected: two keys differ only in a lone surrogate")
+        self.assertEqual(outcome_unknown(job), not retry_safe)
+
     def test_a_clashing_checkpoint_mid_run_stops_the_job_for_good(self):
         for retry_safe in (True, False):
             log = self.tmp / ("actions-%s" % retry_safe)
-            # acts once, saves a good checkpoint, waits for it to be stored, then saves a bad one
-            code = ("import json, os, sqlite3, time\n"
-                    "with open(%r, 'a') as log: log.write('%%d\\n' %% os.getpid())\n"
-                    "def save(value):\n"
-                    "    path = os.environ['BRIDGEQ_CHECKPOINT']\n"
-                    "    with open(path + '.new', 'w') as out: json.dump(value, out)\n"
-                    "    os.replace(path + '.new', path)\n"
-                    "save({'step': 1})\n"
-                    "con = sqlite3.connect(%r)\n"
-                    "while not con.execute('SELECT checkpoint FROM jobs WHERE id=?',\n"
-                    "                      (os.environ['BRIDGEQ_JOB_ID'],)).fetchone()[0]:\n"
-                    "    time.sleep(0.01)\n"
-                    "save({'private\\ud800': 'secret', 'private\\udc00': 'secret'})\n"
-                    "time.sleep(60)\n") % (str(log), str(self.db))
+            code = self.acting_agent(log) + "save(%a)\ntime.sleep(60)\n" % self.PRIVATE
             job_id = self.q.submit({"agent": "a", "retry_safe": retry_safe, "timeout_s": 30})
             config = self.agent(code)
             started = time.monotonic()
             worker.run_one(self.q, "a", config, beat_s=0.05)
             self.assertLess(time.monotonic() - started, 20)     # not left to time out
-            self.assertIsNone(worker.run_one(self.q, "a", config, beat_s=0.05))
-            pids = log.read_text().split()
-            self.assertEqual(len(pids), 1, "acted again")
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(pids[0]), 0)
-            job = self.q.get(job_id)
-            self.assertEqual((job["status"], job["checkpoint"], job["result"]),
-                             ("dead", {"step": 1}, None))
-            self.assertIn("keys", job["reason"])
-            self.assertEqual(outcome_unknown(job), not retry_safe)
-            for data in ("private", "secret", "ud800"):
-                self.assertNotIn(data, job["reason"])
+            self.assert_stopped_for_good(job_id, config, log, retry_safe)
+
+    def test_a_clashing_checkpoint_at_worker_shutdown_stops_the_job_for_good(self):
+        for retry_safe in (True, False):
+            log = self.tmp / ("actions-%s" % retry_safe)
+            ready = self.tmp / ("ready-%s" % retry_safe)
+            code = self.acting_agent(log) + (
+                "save(os.environ['BRIDGEQ_CHECKPOINT'], %r)\ntime.sleep(60)\n") % str(ready)
+            private = self.PRIVATE
+
+            class Shutdown:
+                """Asks the worker to stop, saving the bad checkpoint just before, so only
+                the shutdown path can read it."""
+                fired = False
+
+                def is_set(self):
+                    if ready.exists():
+                        path = Path(json.loads(ready.read_text()))
+                        path.write_text(json.dumps(private), encoding="utf-8")
+                        self.fired = True
+                    return self.fired
+
+            job_id = self.q.submit({"agent": "a", "retry_safe": retry_safe, "timeout_s": 30})
+            config, stop = self.agent(code), Shutdown()
+            worker.run_one(self.q, "a", config, stop=stop, beat_s=0.05)
+            self.assertTrue(stop.fired, "the shutdown path did not run")
+            self.assert_stopped_for_good(job_id, config, log, retry_safe)
+
+    def test_requeue_after_a_rejected_checkpoint_resumes_from_the_last_good_one(self):
+        # Pins current behaviour, not a guarantee: work done after the last good checkpoint
+        # is done again. See "Rejected checkpoints" in docs/BRIDGEQ.md.
+        log = self.tmp / "actions"
+        code = ("import json, os\n"
+                "path, log = os.environ['BRIDGEQ_CHECKPOINT'], %r\n"
+                "if not os.path.exists(path):\n"
+                "    json.dump({'step': 1}, open(path, 'w'))\n"
+                "    print(json.dumps({'continue': True}))\n"
+                "else:\n"
+                "    seen, first = json.load(open(path)), not os.path.exists(log)\n"
+                "    open(log, 'a').write('step 2\\n')\n"
+                "    if first: json.dump(%a, open(path, 'w'))\n"
+                "    print(json.dumps({'result': seen}))\n") % (str(log), self.PRIVATE)
+        job_id = self.q.submit({"agent": "a"})
+        config = self.agent(code)
+        for _ in range(2):
+            worker.run_one(self.q, "a", config)
+        shown = json.loads(self.cli("show", job_id)[1])     # what an operator can inspect
+        self.assertEqual((shown["status"], shown["checkpoint"], shown["reason"].split(":")[0]),
+                         ("dead", {"step": 1}, "checkpoint_rejected"))
+
+        self.assertEqual(self.cli("requeue", job_id)[0], 0)
+        job = self.q.get(job_id)
+        self.assertEqual((job["status"], job["attempts"], job["checkpoint"], job["reason"]),
+                         ("queued", 0, {"step": 1}, None))
+        worker.run_one(self.q, "a", config)
+        job = self.q.get(job_id)
+        self.assertEqual((job["status"], job["result"]), ("done", {"step": 1}))
+        self.assertEqual(log.read_text().splitlines(), ["step 2", "step 2"])
 
     def test_a_clashing_checkpoint_at_the_end_is_not_retried(self):
         code = ("import json, os\n"

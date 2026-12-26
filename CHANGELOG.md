@@ -61,6 +61,9 @@
   value. A submit is refused; a worker answer counts as a failed attempt. A checkpoint with such
   keys stops the agent and dead-letters the job (`checkpoint_rejected`) without a retry, which
   would resume from the older checkpoint and could repeat work.
+- Operator note: inspect a `checkpoint_rejected` job before requeueing it. A requeue, including
+  **Retry all failed**, resumes a retry-safe one from the last good checkpoint and does anything
+  after it again. See "Rejected checkpoints" in `docs/BRIDGEQ.md`.
 
 ## Unreleased
 
