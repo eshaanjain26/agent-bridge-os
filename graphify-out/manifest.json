@@ -90,9 +90,9 @@
     "semantic_hash": ""
   },
   "abos/validate.py": {
-    "mtime": 1797784502.095683,
-    "seen": 1797883926.37644,
-    "ast_hash": "39b2e358f0e650d7254281a39a1b2e48",
+    "mtime": 1798329150.9412777,
+    "seen": 1798330332.708094,
+    "ast_hash": "73a8e0cf8996aef30ba85e6a7715b142",
     "semantic_hash": ""
   },
   "abos/vault.py": {
@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "config.example.json": {
-    "mtime": 1797755223.7524383,
-    "seen": 1797883926.3764439,
-    "ast_hash": "7745670af83d8d01b8b870b21ee0b952",
+    "mtime": 1798329150.9408772,
+    "seen": 1798330332.7081,
+    "ast_hash": "935fc98150ecd4ad467759f6f1b54b2d",
     "semantic_hash": ""
   },
   "dashboard/dashboard_server.py": {
@@ -300,9 +300,9 @@
     "semantic_hash": ""
   },
   "docs/ARCHITECTURE.md": {
-    "mtime": 1797883819.704964,
-    "seen": 1797883926.3764539,
-    "ast_hash": "5598084facf1bec36b7da4254980447a",
+    "mtime": 1798330262.7861142,
+    "seen": 1798330332.70812,
+    "ast_hash": "d2ab3d0df3dbcd6fd8f982d127cde3eb",
     "semantic_hash": ""
   },
   "docs/BRIDGEQ.md": {
@@ -471,6 +471,24 @@
     "mtime": 1798029563.3694413,
     "seen": 1798029564.432157,
     "ast_hash": "773e7e5bca817fbe5a09664c3f145025",
+    "semantic_hash": ""
+  },
+  "abos/routing.py": {
+    "mtime": 1798330053.946198,
+    "seen": 1798330332.7080908,
+    "ast_hash": "4e5e8a766e41972c8cc71166bc65f647",
+    "semantic_hash": ""
+  },
+  "tests/test_routing.py": {
+    "mtime": 1798330053.9519684,
+    "seen": 1798330332.7081149,
+    "ast_hash": "66b37202a3931f8656dc4439139cb0be",
+    "semantic_hash": ""
+  },
+  "docs/ROUTING.md": {
+    "mtime": 1798330220.7201474,
+    "seen": 1798330332.708124,
+    "ast_hash": "778f10451221b3e188d1f48537eb197c",
     "semantic_hash": ""
   }
 }
