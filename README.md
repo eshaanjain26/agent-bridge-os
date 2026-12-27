@@ -6,6 +6,39 @@ token and failure. Python 3.9+, standard library only, no build step.
 
 Agents: Muse, Hermes, Claude Code, Gemini, DeepSeek, Codex, Grok, OpenRouter.
 
+## Install
+
+macOS, Linux, or Windows with [WSL2](https://learn.microsoft.com/windows/wsl/install). You need
+Python 3.9 or newer and git. No sudo, no other packages.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eshaanjain26/agent-bridge-os/main/install.sh | sh
+~/.local/bin/agent-bridge start
+```
+
+Prefer to read a script before running it? [install.sh](install.sh) is short.
+
+The app opens at http://127.0.0.1:8769 and is reachable only from your computer. Your settings,
+keys and history stay in `~/.agent-bridge-os/data`.
+
+| Command | What it does |
+| --- | --- |
+| `agent-bridge start` / `stop` / `status` | run it in the background |
+| `agent-bridge update` | move to the newest release |
+| `agent-bridge uninstall` | remove the app, keep your data |
+| `agent-bridge users add <name> member` | give someone their own sign-in |
+
+Windows without WSL2 is not supported yet.
+
+## Your first five minutes
+
+1. On the home page choose **Try the demo** and send a message. No key is needed.
+2. On **Team**, add a real agent. Either paste an API key (OpenRouter, Gemini and Groq have free
+   tiers) or pick a tool already signed in on this machine (Claude Code, Codex, Hermes, or
+   Ollama for local models).
+3. Add two more, then give the team a goal: one agent plans, the others work, one judges.
+4. **Monitor** shows tokens, cost and failures; **Queue** shows what is waiting.
+
 ## The hub
 
 - **Chat** with any agent: vendor APIs, free tiers, local Ollama, or the Claude Code,
@@ -16,7 +49,6 @@ Agents: Muse, Hermes, Claude Code, Gemini, DeepSeek, Codex, Grok, OpenRouter.
   outside the app.
 - Workers on other machines join over HTTP.
 
-Try it with no API key: run the server, open `/team`, add a `demo` agent.
 Details in [docs/HUB.md](docs/HUB.md).
 
 ## Screenshots
@@ -33,7 +65,7 @@ Captured from a local run with sample tasks and dummy keys, not real usage.
 
 ![Diagrams page](docs/screenshots/diagrams.png)
 
-## Quick start
+## Run from a clone
 
 ```sh
 python3 server.py            # foreground
