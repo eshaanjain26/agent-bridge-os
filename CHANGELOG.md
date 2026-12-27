@@ -2,6 +2,8 @@
 
 ## Unreleased (needs you)
 
+- One-command installer (`install.sh`) with start, stop, update and uninstall.
+- The home page shows your agents and their work; the outside-worker task system appears only when used.
 - Before deploying: a non-admin user named `owner`, which an older build allowed, now gets a
   403 (web API and A2A), and a worker whose name is not its agent must be added again.
   See `docs/NEEDS.md`.
