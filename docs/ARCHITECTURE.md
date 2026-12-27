@@ -17,6 +17,7 @@ No framework and no build step. Edit a file, restart `server.py`, reload the pag
 | `adapters.py` | Plugin adapters run by bridgeq workers |
 | `rbac.py`, `export.py`, `backup.py` | Roles, audit export, backups |
 | `mcp.py`, `a2a.py`, `__main__.py` | Protocol servers and the `python3 -m abos` CLI |
+| `routing.py` | Dynamic routing: complexity classifier, capability registry, lane selection, decision ledger (see docs/ROUTING.md) |
 
 ## Frontend (`static/`)
 

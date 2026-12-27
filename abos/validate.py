@@ -4,7 +4,7 @@ Used twice: strictly when the API changes settings (bad input is rejected), and
 leniently when config.json is loaded (bad values fall back to defaults and are
 reported, so a hand-edit mistake never takes the app down).
 """
-from . import providers
+from . import providers, routing
 
 # name: (default, lowest, highest). Task creation and the settings API share these.
 LIMITS = {
@@ -14,6 +14,16 @@ LIMITS = {
     "daily_token_budget": (0, 0, 10 ** 9),
 }
 MAX_MODEL = 80
+
+# Routing config bounds. The feature flag defaults to off and the default mode
+# is shadow: decisions are classified and logged, work is never moved.
+ROUTING_BOUNDS = {
+    "max_depth": (0, 5),
+    "max_fanout": (1, 64),
+    "job_token_budget": (0, 10 ** 9),
+    "carbon_budget_g": (0, 10 ** 9),
+    "cache_ttl_secs": (0, 86400),
+}
 
 
 def is_agent(value):
@@ -39,6 +49,51 @@ def chain_problem(chain, agent_id=None):
     if len(set(chain)) != len(chain):
         return "Fallbacks must not repeat an agent."
     return ""
+
+
+def clean_routing(raw):
+    """Turn whatever was in the routing section into a complete section plus
+    problems. Lenient: bad values fall back to the safe defaults in
+    routing.ROUTING_DEFAULTS (flag off, shadow mode)."""
+    problems = []
+    if not isinstance(raw, dict):
+        problems.append("routing must be an object. Safe defaults are in use.")
+        raw = {}
+    section = dict(routing.ROUTING_DEFAULTS)
+    for name in ("enabled", "judge_high_stakes"):
+        value = raw.get(name, section[name])
+        if not isinstance(value, bool):
+            problems.append("routing.%s must be true or false." % name)
+        else:
+            section[name] = value
+    mode = raw.get("mode", section["mode"])
+    if mode not in ("shadow", "enforce"):
+        problems.append("routing.mode must be shadow or enforce.")
+    else:
+        section["mode"] = mode
+    for name, (low, high) in ROUTING_BOUNDS.items():
+        value = raw.get(name, section[name])
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            problems.append("routing.%s must be a number from %s to %s." % (name, low, high))
+        else:
+            section[name] = value
+    lanes = raw.get("lanes", [])
+    clean_lanes = []
+    if not isinstance(lanes, list):
+        problems.append("routing.lanes must be a list.")
+    else:
+        seen = set()
+        for item in lanes:
+            lane, problem = routing.clean_lane(item)
+            if problem:
+                problems.append("routing lane: %s." % problem)
+            elif lane["id"] in seen:
+                problems.append("routing lane: duplicate id %s." % lane["id"])
+            else:
+                seen.add(lane["id"])
+                clean_lanes.append(lane)
+    section["lanes"] = clean_lanes
+    return section, problems
 
 
 def clean_config(raw):
@@ -94,4 +149,7 @@ def clean_config(raw):
     if not isinstance(vault, str):
         problems.append("vault_dir must be text.")
         vault = ""
-    return {"agents": agents, "bridge_jobs_dir": folder, "vault_dir": vault}, problems
+    routing_section, routing_problems = clean_routing(raw.get("routing", {}))
+    problems += routing_problems
+    return {"agents": agents, "bridge_jobs_dir": folder, "vault_dir": vault,
+            "routing": routing_section}, problems

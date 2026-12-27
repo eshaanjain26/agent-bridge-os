@@ -8,5 +8,16 @@
     },
     "openrouter": {"enabled": true}
   },
-  "bridge_jobs_dir": ""
+  "bridge_jobs_dir": "",
+  "routing": {
+    "enabled": false,
+    "mode": "shadow",
+    "max_depth": 1,
+    "max_fanout": 8,
+    "job_token_budget": 250000,
+    "carbon_budget_g": 0,
+    "cache_ttl_secs": 900,
+    "judge_high_stakes": true,
+    "lanes": []
+  }
 }
